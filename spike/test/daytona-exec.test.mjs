@@ -1,6 +1,6 @@
 // Tests for the Daytona execution backend (lib/daytona.mjs).
 //
-// The pure parts run everywhere. The fallback test needs local Docker. The live
+// The pure parts run everywhere. The live
 // test makes real Daytona machines, so it runs only when asked:
 //   TOUCHSTONE_EXEC_LIVE=1 DAYTONA_API_KEY=... node --test spike/test/daytona-exec.test.mjs
 import "./helpers/isolated-env.mjs";
@@ -16,10 +16,6 @@ import { closeRun, delta, execConfig, imageGuard, MACHINE_PULL, planRemote, read
 import { FOUNDRY_IMAGE } from "../lib/sandbox.mjs";
 import { IMG as TOOLBOX_IMAGE } from "../lib/harness.mjs";
 import { runTool } from "../lib/wrap.mjs";
-
-const hasDocker = (() => {
-  try { execFileSync("docker", ["image", "inspect", "debian:bookworm-slim"], { stdio: "ignore" }); return true; } catch { return false; }
-})();
 
 test("execConfig: local by default, env beats Settings, key from either", () => {
   assert.equal(execConfig({}, {}).backend, "local");
@@ -189,7 +185,7 @@ test("runRoot treats a makeWorkspace dir as a run root without .touchstone.json"
   }
 });
 
-test("runTool falls back to local Docker when the Daytona API fails", { skip: !hasDocker && "no docker" }, async () => {
+test("runTool fails closed when the Daytona API fails", () => withHostDockerStub(async ({ calls: dockerCalls }) => {
   const ws = mkdtempSync(join(tmpdir(), "redteam-run-")); // a run workspace
   const saved = { exec: process.env.TOUCHSTONE_EXEC, key: process.env.DAYTONA_API_KEY, fetch: globalThis.fetch, log: console.log };
   const events = [];
@@ -202,15 +198,16 @@ test("runTool falls back to local Docker when the Daytona API fails", { skip: !h
     writeFileSync(join(ws, "in.txt"), "hello");
     const { runTool } = await import("../lib/wrap.mjs");
     const r = await runTool({ image: "debian:bookworm-slim", ws, cmd: ["sh", "-c", "cat in.txt; echo made > out.txt"] });
-    assert.equal(r.code, 0);
-    assert.equal(r.stdout, "hello");
-    assert.equal(readFileSync(join(ws, "out.txt"), "utf8"), "made\n");
+    assert.equal(r.code, 1);
+    assert.match(r.stderr, /Daytona execution unavailable/);
+    assert.equal(existsSync(join(ws, "out.txt")), false);
     assert.ok(calls > 0);
-    assert.equal(events.find((e) => e.ev === "exec-fallback")?.backend, "local");
+    assert.equal(events.find((e) => e.ev === "exec-unavailable")?.backend, "daytona");
     // A second call skips Daytona for a while instead of retrying it.
     const before = calls;
     const r2 = await runTool({ image: "debian:bookworm-slim", ws, cmd: ["true"] });
-    assert.equal(r2.code, 0);
+    assert.equal(r2.code, 1);
+    assert.deepEqual(dockerCalls(), []);
     assert.equal(calls, before);
   } finally {
     globalThis.fetch = saved.fetch;
@@ -220,7 +217,7 @@ test("runTool falls back to local Docker when the Daytona API fails", { skip: !h
     rmSync(ws, { recursive: true, force: true });
     rmSync(`${ws}.daytona.json`, { force: true });
   }
-});
+}));
 
 test("closeRun keeps machines Daytona will not delete yet, and retries them later", async () => {
   const d = mkdtempSync(join(tmpdir(), "dtn-close-"));
@@ -423,6 +420,24 @@ function withHostDockerStub(fn) {
   return Promise.resolve(fn({ calls })).finally(() => { process.env.PATH = path; rmSync(dir, { recursive: true, force: true }); });
 }
 
+test("Daytona without credentials cannot start a local Docker process", async () => {
+  const saved = { ...process.env };
+  try {
+    process.env.TOUCHSTONE_EXEC = "daytona";
+    delete process.env.DAYTONA_API_KEY;
+    await withHostDockerStub(async ({ calls }) => {
+      const r = await runTool({ image: "fixture:1", cmd: ["true"] });
+      assert.equal(r.code, 1);
+      assert.match(r.stderr, /no Daytona API key/);
+      assert.deepEqual(calls(), []);
+    });
+  } finally {
+    if (saved.TOUCHSTONE_EXEC == null) delete process.env.TOUCHSTONE_EXEC;
+    else process.env.TOUCHSTONE_EXEC = saved.TOUCHSTONE_EXEC;
+    if (saved.DAYTONA_API_KEY != null) process.env.DAYTONA_API_KEY = saved.DAYTONA_API_KEY;
+  }
+});
+
 test("L35: the manifest's pinned daytona images are the ones the machine may pull", () => {
   assert.ok(MACHINE_PULL.has(FOUNDRY_IMAGE), "the Foundry ref the forge runs use");
   assert.ok(MACHINE_PULL.has(TOOLBOX_IMAGE), "the eth-security-toolbox ref static, fuzz and medusa use");
@@ -455,13 +470,13 @@ test("L35: a forge run on a machine without Foundry pulls the pinned ref there a
   });
 });
 
-test("L35: a failed pull of a pinned, marked image is a failed call: retry, then local; never an upload", async () => {
+test("L35: a failed pull of a pinned, marked image is a failed call: retry, then unavailable; never an upload", async () => {
   await withFake({ code: 199 }, async ({ mod, ws, fake, events }) => {
     await withHostDockerStub(async ({ calls }) => {
       const r = await mod.remoteDocker(PULL_NEVER(ws, TOOLBOX_IMAGE), { ws });
-      assert.equal(r, null, "no silent success: the call goes to local Docker");
+      assert.equal(r.code, 1);
       assert.ok(events.some((e) => e.ev === "exec-retry" && /could not pull/.test(e.reason)), "first failure retries on a fresh machine");
-      assert.ok(events.some((e) => e.ev === "exec-fallback" && /could not pull/.test(e.reason)), "second failure falls back to local");
+      assert.ok(events.some((e) => e.ev === "exec-unavailable" && /could not pull/.test(e.reason)), "second failure reports unavailable");
       assert.ok(!fake.uploads.some((u) => u.includes("ts-img-")), "no image tar is uploaded");
       assert.deepEqual(calls(), [], "this host runs no docker save");
     });
@@ -474,7 +489,8 @@ test("L35: an unmarked image under --pull=never keeps today's path: the host sen
       const r = await mod.remoteDocker(PULL_NEVER(ws, "img:1"), { ws });
       assert.ok(!fake.scripts.at(-1).includes("docker pull"), "the machine fetches nothing");
       assert.ok(calls().includes("save img:1"), "today's path: this host saves the image to send it up");
-      assert.equal(r, null, "the stub save fails, so the call falls back as today");
+      assert.equal(r.code, 1);
+      assert.match(r.stderr, /not on a registry and not on this host/);
     });
   });
 });
@@ -484,7 +500,7 @@ test("M1: a failed machine is deleted and the call retries once on a new one", a
     const r = await mod.remoteDocker(ARGS(ws), { ws });
     assert.equal(r?.stdout, "hi");
     assert.equal(events.find((e) => e.ev === "exec-retry")?.sandbox, "m-1");
-    assert.ok(!events.some((e) => e.ev === "exec-fallback"));
+    assert.ok(!events.some((e) => e.ev === "exec-unavailable"));
     await new Promise((r) => setTimeout(r, 20));
     assert.ok(fake.log.includes("delete m-1"));
     assert.deepEqual(Object.values(sidecar()).map((x) => x.id), ["m-2"]);
@@ -498,11 +514,11 @@ test("M1: a failed machine is deleted and the call retries once on a new one", a
 
 test("M1: two failures in a row put Daytona on hold", async () => {
   await withFake({ modes: ["fail", "fail"] }, async ({ mod, ws, fake, events }) => {
-    assert.equal(await mod.remoteDocker(ARGS(ws), { ws }), null);
+    assert.equal((await mod.remoteDocker(ARGS(ws), { ws })).code, 1);
     assert.equal(events.filter((e) => e.ev === "exec-retry").length, 1);
-    assert.equal(events.at(-1).ev, "exec-fallback");
+    assert.equal(events.at(-1).ev, "exec-unavailable");
     const before = fake.log.length;
-    assert.equal(await mod.remoteDocker(ARGS(ws), { ws }), null);
+    assert.equal((await mod.remoteDocker(ARGS(ws), { ws })).code, 1);
     assert.match(events.at(-1).reason, /failed recently/);
     assert.equal(fake.log.length, before);
   });
@@ -520,13 +536,13 @@ test("M1: a machine idle past the stale time that has stopped is replaced", asyn
   });
 });
 
-test("M2: a failed solc warm sends the call to local Docker and keeps the machine", async () => {
+test("M2: a failed solc warm fails the call and keeps the machine", async () => {
   await withFake({ warmCode: 1 }, async ({ mod, ws, fake, events }) => {
-    assert.equal(await mod.remoteDocker(ARGS(ws), { ws, warm: ["0.8.20"] }), null);
+    assert.equal((await mod.remoteDocker(ARGS(ws), { ws, warm: ["0.8.20"] })).code, 1);
     assert.equal(events.find((e) => e.ev === "exec-warm-failed")?.solc, "0.8.20");
-    assert.equal(events.at(-1).ev, "exec-fallback");
+    assert.equal(events.at(-1).ev, "exec-unavailable");
     // The same version is not tried again on that machine.
-    assert.equal(await mod.remoteDocker(ARGS(ws), { ws, warm: ["0.8.20"] }), null);
+    assert.equal((await mod.remoteDocker(ARGS(ws), { ws, warm: ["0.8.20"] })).code, 1);
     assert.equal(fake.log.filter((l) => l.startsWith("warm")).length, 1);
     // No global penalty, and the machine stays: a call with no warm runs there.
     assert.equal((await mod.remoteDocker(ARGS(ws), { ws }))?.stdout, "hi");
@@ -577,22 +593,22 @@ test("C: scratch calls from two runs use each run's own machine and drop their r
 // C2: the supply-chain, infra-cloud and domains packs scan an evidence
 // snapshot in a tmp scratch dir that belongs to no run. Before, all of them
 // shared one "orphan" machine that no run's closeRun deleted. Now such a call
-// runs on local Docker, and no machine is made.
+// fails and no machine is made.
 const NO_RUN_SCRATCH = ["touchstone-scan-", "infra-scan-", "touchstone-evidence-"];
 
-test("C2: a pack scan scratch dir with no run runs locally and makes no machine", async () => {
+test("C2: a pack scan scratch dir with no run fails and makes no machine", async () => {
   await withFake({}, async ({ mod, fake, events }) => {
     const { withAgent } = await import("../lib/event.mjs");
     for (const prefix of NO_RUN_SCRATCH) {
       const s = mkdtempSync(join(tmpdir(), prefix));
       try {
-        assert.equal(await mod.remoteDocker(ARGS(s), { ws: s }), null, prefix);
-        assert.equal(events.at(-1).ev, "exec-fallback");
+        assert.equal((await mod.remoteDocker(ARGS(s), { ws: s })).code, 1, prefix);
+        assert.equal(events.at(-1).ev, "exec-unavailable");
         assert.match(events.at(-1).reason, /no run/);
         // A swarm child's scan is no different.
-        assert.equal(await withAgent("a-child", () => mod.remoteDocker(ARGS(s), { ws: s })), null);
+        assert.equal((await withAgent("a-child", () => mod.remoteDocker(ARGS(s), { ws: s }))).code, 1);
         // No ws at all is no run either.
-        assert.equal(await mod.remoteDocker(["run", "--rm", "--network", "none", "img:1", "true"], {}), null);
+        assert.equal((await mod.remoteDocker(["run", "--rm", "--network", "none", "img:1", "true"], {})).code, 1);
       } finally {
         rmSync(s, { recursive: true, force: true });
       }
@@ -657,14 +673,14 @@ test("C2: a planted .touchstone.json cannot make a tmp scan dir a run", async ()
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
-  // In the real tmp: the scan of such a repo runs on local Docker.
+  // In the real tmp: the scan of such a repo is refused.
   await withFake({}, async ({ mod, fake, events }) => {
     const s = mkdtempSync(join(tmpdir(), "touchstone-scan-"));
     try {
       writeFileSync(join(s, ".touchstone.json"), JSON.stringify({ kind: "lab", pack: "supply-chain" }));
       assert.equal(runRoot(s), null);
-      assert.equal(await mod.remoteDocker(ARGS(s), { ws: s }), null);
-      assert.equal(events.at(-1).ev, "exec-fallback");
+      assert.equal((await mod.remoteDocker(ARGS(s), { ws: s })).code, 1);
+      assert.equal(events.at(-1).ev, "exec-unavailable");
       assert.match(events.at(-1).reason, /no run/);
       assert.ok(!events.some((e) => e.ev === "exec" && e.backend === "daytona"), "ran on Daytona");
       assert.ok(!fake.log.some((l) => l.startsWith("create")), "a machine was made");
@@ -674,34 +690,6 @@ test("C2: a planted .touchstone.json cannot make a tmp scan dir a run", async ()
       rmSync(`${s}.daytona.json`, { force: true });
     }
   });
-});
-
-// The same, end to end through runTool: a supply-chain-style scratch scan
-// never reaches the Daytona API, and runs on local Docker.
-test("C2: runTool on a no-run scratch dir never calls Daytona", { skip: !hasDocker && "no docker" }, async () => {
-  const s = mkdtempSync(join(tmpdir(), "touchstone-scan-"));
-  const saved = { exec: process.env.TOUCHSTONE_EXEC, key: process.env.DAYTONA_API_KEY, fetch: globalThis.fetch, log: console.log };
-  const events = [];
-  let calls = 0;
-  try {
-    process.env.TOUCHSTONE_EXEC = "daytona";
-    process.env.DAYTONA_API_KEY = "test-key-not-real";
-    globalThis.fetch = async () => { calls++; throw new Error("must not be called"); };
-    console.log = (l) => { if (String(l).startsWith("EVENT ")) events.push(JSON.parse(String(l).slice(6))); };
-    writeFileSync(join(s, "in.txt"), "scan me");
-    const { runTool } = await import("../lib/wrap.mjs");
-    const r = await runTool({ image: "debian:bookworm-slim", ws: s, cmd: ["cat", "in.txt"] });
-    assert.equal(r.code, 0);
-    assert.equal(r.stdout, "scan me");
-    assert.equal(calls, 0);
-    assert.match(events.find((e) => e.ev === "exec-fallback")?.reason ?? "", /no run/);
-  } finally {
-    globalThis.fetch = saved.fetch;
-    console.log = saved.log;
-    if (saved.exec === undefined) delete process.env.TOUCHSTONE_EXEC; else process.env.TOUCHSTONE_EXEC = saved.exec;
-    if (saved.key === undefined) delete process.env.DAYTONA_API_KEY; else process.env.DAYTONA_API_KEY = saved.key;
-    rmSync(s, { recursive: true, force: true });
-  }
 });
 
 // F: a process that dies during closeRun must not lose a machine id.

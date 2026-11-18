@@ -11,7 +11,7 @@ import { isIP } from "node:net";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { daytonaOn, remoteDocker } from "./daytona.mjs";
+import { remoteDocker } from "./daytona.mjs";
 
 // Run one tool in Docker over the workspace, mounted at /work.
 //   image    pinned image, e.g. "ghcr.io/trufflesecurity/trufflehog:3.90.0"
@@ -32,14 +32,14 @@ import { daytonaOn, remoteDocker } from "./daytona.mjs";
 //
 // The container runs in local Docker by default. When Settings picks Daytona,
 // it runs the same way on a Daytona machine instead (lib/daytona.mjs), with the
-// same result shape. A call Daytona cannot serve runs locally.
+// same result shape. An unavailable Daytona call fails closed.
 //   entrypoint  override the image's entrypoint (e.g. "drill" in an image whose
 //               default entrypoint is another tool). A plain binary name or an
 //               absolute path only; anything with shell text throws. Omitted
 //               (the default) means the argv is exactly as before.
 //   mounts      extra mounts after the workspace: [[source, target, mode?], ...].
 //               Read-only unless mode is "rw". See mountFlags for what is allowed.
-//               A host path other than ws keeps a Daytona call on this host (planRemote).
+//               Daytona rejects host mounts outside the workspace (planRemote).
 //   mountRoots  host folders the caller made (for example its own mkdtemp
 //               folder). A host-path mount must resolve under ws or one of these.
 export async function runTool({ image, cmd, ws, network = "none", user = `${process.getuid()}:${process.getgid()}`, timeoutMs = 180_000, env = {}, maxBuffer = 64 * 1024 * 1024, addHosts = [], entrypoint = null, mounts = [], mountRoots = [] }) {
@@ -67,7 +67,7 @@ export async function runTool({ image, cmd, ws, network = "none", user = `${proc
 // "-" option, no "." or ".." segment), and holds no spaces or shell metacharacters, so a
 // value can never smuggle extra docker words or shell text. (--entrypoint is already a
 // known value flag to Daytona's planner; a live-reach call keeps its non-none network,
-// which keeps it local anyway.)
+// which Daytona refuses.)
 const ENTRYPOINT = /^(?:\/[A-Za-z0-9_][A-Za-z0-9_.-]*)+$|^[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
 export function entrypointFlag(entrypoint) {
   if (entrypoint == null) return [];
@@ -134,7 +134,7 @@ export function mountFlags(mounts, roots = []) {
 }
 
 // The docker flags for addHosts. Daytona's parser does not know --add-host or
-// --dns, so a call that carries them always runs on local Docker.
+// --dns, so Daytona rejects a call that carries these flags.
 const HOST_NAME = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i;
 export function hostPins(addHosts) {
   if (!Array.isArray(addHosts)) throw new Error("addHosts must be a list of [name, ip] pairs");
@@ -152,9 +152,8 @@ export function hostPins(addHosts) {
   return [...out, "--dns", "127.0.0.1"];
 }
 
-// Run one `docker run` argv on the chosen backend: a Daytona machine when
-// Settings picks Daytona and the call can go there, else local Docker. ws is
-// the host dir the argv mounts; on Daytona its changed files come back.
+// Run one `docker run` argv on the selected backend. On Daytona, changed
+// files from the mounted workspace come back to ws.
 // runTool uses this. A module that needs its own docker flags (an entrypoint,
 // the image's own user) calls it directly, so it still honors the backend.
 // root names the calling run when ws is a dir outside it (a fuzz scratch dir).
@@ -162,10 +161,8 @@ export function hostPins(addHosts) {
 // container, so the call returns near timeoutMs and reports timedOut.
 // Resolves (never rejects) with { code, stdout, stderr, timedOut }.
 export async function runDocker(args, { ws = null, timeoutMs = 180_000, maxBuffer = 64 * 1024 * 1024, owner, skipBack, root = null, stream = null, name = null } = {}) {
-  if (daytonaOn()) {
-    const remote = await remoteDocker(args, { ws, timeoutMs, maxBuffer, owner, skipBack, root });
-    if (remote) return remote;
-  }
+  const remote = await remoteDocker(args, { ws, timeoutMs, maxBuffer, owner, skipBack, root });
+  if (remote !== null) return remote;
   return new Promise((resolve) => {
     // With a name, a timeout removes the container, and the client then exits
     // by itself. The client is not killed at timeoutMs: a client killed

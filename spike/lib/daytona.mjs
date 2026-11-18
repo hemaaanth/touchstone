@@ -15,25 +15,10 @@
 //   - A fuzz scratch dir lives in tmp, outside the run. Its caller passes the
 //     run's workspace as `root`, so the call uses that run's machine. Its copy
 //     on the machine is deleted right after the call.
-//   - Every machine belongs to one run. A call with no run (its ws is in no
-//     run workspace, and it passes no `root`) runs on local Docker. Examples:
-//     the supply-chain, infra-cloud and domains scans of an evidence snapshot.
-//   - Every machine carries the label touchstone=1. We only ever delete ids we
-//     created. A machine stops after 15 idle minutes and is deleted when it stops,
-//     so a crash cannot leave one running for long.
+//   - Each machine belongs to one run and is deleted by its recorded ID.
 //
-// When we fall back to local Docker (each emits an `exec-fallback` event):
-//   - The call uses any network but `none`. Live reach goes through the scope
-//     proxy and the grant gate on this host. The remote path has no reach gate
-//     yet, so a call with a network stays here.
-//   - The call mounts a host path other than the workspace.
-//   - The call belongs to no run (see Machines above).
-//   - The call uses a docker flag the parser does not know, or a
-//     `--flag=value` form other than `--network=` and `--pull=never`. Unknown
-//     means local.
-//   - A solc version did not install on the machine. Only that call goes local.
-//   - The Daytona API fails. The machine is deleted and the call tries once more
-//     on a new machine. A second failure keeps every call local for 10 minutes.
+// Unsupported calls, missing credentials, and Daytona failures return a
+// failed tool result. A failed machine can be retried once on a fresh one.
 //
 // What goes through this backend: runTool() (lib/wrap.mjs), runDocker() for
 // Slither (static.mjs), Echidna (fuzz.mjs) and Medusa (medusa.mjs), and forge
@@ -651,7 +636,7 @@ function hostDocker(args, timeoutMs, opts = {}) {
 // ---- One remote docker run
 
 // Run one `docker run` argv on Daytona. Resolves with the local runTool shape,
-// or null when the call must run on this host instead.
+// or null when local execution was selected.
 //   args        the argv after "docker"
 //   ws          the workspace the call may mount at /work (or null)
 //   timeoutMs   the tool's time limit
@@ -663,48 +648,49 @@ function hostDocker(args, timeoutMs, opts = {}) {
 //   root        the calling run's workspace, when ws is a dir outside it
 export async function remoteDocker(args, { ws = null, timeoutMs = 180_000, maxBuffer = 64 * 1024 * 1024, owner, pullBack = true, skipBack = [], warm = [], root = null } = {}) {
   const c = execConfig();
-  if (!(c.backend === "daytona" && c.apiKey)) return null;
+  if (c.backend !== "daytona") return null;
+  const unavailable = (reason, details = {}) => {
+    event("exec-unavailable", { backend: "daytona", reason, ...details });
+    return { code: 1, stdout: "", stderr: `Daytona execution unavailable: ${reason}`, timedOut: false };
+  };
+  if (!c.apiKey) return unavailable(c.keyHeld ?? "no Daytona API key");
+  const failureReason = (error) => scrubUrl(String(error?.message ?? error), c.apiUrl).replaceAll(c.apiKey, "[redacted]").slice(0, 200);
   const wsAbs = ws ? resolve(ws) : null;
   const remoteWs = wsAbs ? `/ts/w/${createHash("sha256").update(wsAbs).digest("hex").slice(0, 16)}` : null;
   const plan = planRemote(args, wsAbs, remoteWs);
   if (plan.local) {
-    event("exec-fallback", { backend: "local", reason: plan.local, image: plan.image });
-    return null;
+    return unavailable(plan.local, { image: plan.image });
   }
   // Every machine belongs to one run, so closeRun deletes it. A call with no
-  // run would need a machine no run owns. It runs locally instead.
+  // run would need a machine no run owns.
   const run = (root && runRoot(root)) || runRoot(wsAbs);
   if (!run) {
-    event("exec-fallback", { backend: "local", reason: "the call belongs to no run", image: plan.image });
-    return null;
+    return unavailable("the call belongs to no run", { image: plan.image });
   }
   if (Date.now() < downUntil) {
-    event("exec-fallback", { backend: "local", reason: "Daytona failed recently", image: plan.image });
-    return null;
+    return unavailable("Daytona failed recently", { image: plan.image });
   }
   try {
     // A failed call drops its machine and tries once more on a fresh one.
-    // Only a second failure puts every call on local Docker for a while.
+    // A second failure opens a cooldown before another machine is started.
     for (let attempt = 0; ; attempt++) {
       const m = await machineFor(c, run);
       try {
         return await locked(m, () => runOn(m, plan, { wsAbs, remoteWs, timeoutMs, maxBuffer, owner, pullBack, skipBack, warm }));
       } catch (e) {
-        // Only the solc warm failed. The machine is fine; this call runs locally.
+        // A failed solc warm leaves the machine available for other tools.
         if (e.localOnly) {
-          event("exec-fallback", { backend: "local", reason: String(e.message).slice(0, 200), image: plan.image, sandbox: m.id });
-          return null;
+          return unavailable(failureReason(e), { image: plan.image, sandbox: m.id });
         }
         retire(m);
         if (attempt >= 1) throw e;
-        event("exec-retry", { backend: "daytona", sandbox: m.id, reason: String(e?.message ?? e).slice(0, 200), image: plan.image });
+        event("exec-retry", { backend: "daytona", sandbox: m.id, reason: failureReason(e), image: plan.image });
       }
     }
   } catch (e) {
-    // Stay local for a while, so one outage does not start a machine per call.
+    // Avoid starting a machine per call during an outage.
     downUntil = Date.now() + DOWN_MS;
-    event("exec-fallback", { backend: "local", reason: String(e?.message ?? e).slice(0, 200), image: plan.image });
-    return null;
+    return unavailable(failureReason(e), { image: plan.image });
   }
 }
 

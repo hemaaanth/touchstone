@@ -248,10 +248,8 @@ export const FORGE_OUTPUT_CAP = 8 * 1024 * 1024;
 // writes come back, as they would locally. The proof gate needs them: it reads
 // the build artifacts in out/ (see scopeCode in proof.mjs).
 async function forgeRun(ws, args, timeoutMs) {
-  if (daytonaOn()) {
-    const r = await remoteDocker(args, { ws, timeoutMs, maxBuffer: FORGE_OUTPUT_CAP, owner: "1000:1000", warm: warmFor(ws) });
-    if (r) return r;
-  }
+  const r = await remoteDocker(args, { ws, timeoutMs, maxBuffer: FORGE_OUTPUT_CAP, owner: "1000:1000", warm: warmFor(ws) });
+  if (r !== null) return r;
   return run(args, timeoutMs);
 }
 

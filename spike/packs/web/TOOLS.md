@@ -59,23 +59,11 @@ browser run.
   same-origin calls (lib/live.mjs), so a capture on a logged-in app needs no
   sign-in step; a script can still override a header. Nothing refreshes an
   expired session.
-- **A granted live target is wired** (pack flag `live: true`). The scan is aimed
-  at the real base URL on the bridge network, `run_request_script` sends real
-  requests from a container confined to the grant, and the proof replays at the
-  site again. The lab image is still the script runtime (it carries ethers and
-  siwe); no lab is started. The oracles are lab-shaped, so a non-SIWE site will
-  rarely prove more than reflected XSS.
-- ZAP runs the passive baseline only. The active scan is not wired.
-- Strix runs as a fourth, much broader engine on a LIVE target only (headless,
-  quick, budget- and turn-capped; results are leads, never findings — the
-  fields say `proven: false`). It runs in its own container through runDocker(),
-  with the standard caps, and that container mounts the Docker socket because it
-  starts its own sandbox. Its traffic does NOT pass the scope gate: the target
-  list is what keeps it on the granted host, and a followed link can leave it.
-  This is the one deliberate networked, non-offline engine; `lib/strix.mjs`
-  says why. Its model calls go through a loopback shim inside the same container
-  that drops one parameter the gateway rejects. Build the image with
-  `bash scripts/build-labs.sh strix`.
+- Live Web scanner prepass is disabled for ZAP, Nuclei, Dalfox and Strix.
+  It records those engines as unavailable. The practice lab still has scanners.
+- The live Web pack binds request scripts and proof replays to its existing
+  grant gate. Those paths have their own lifecycle and isolation requirements.
+- ZAP runs the passive baseline in the practice lab.
 - The JWT-session surface (`GET /api/v2/token` + `GET /api/v2/admin/summary`,
   BUG 8) is only a small HS256 fixture on the same lab. A dashboard-style target
   with a richer JWT session (refresh tokens, `kid`/`jku` headers for alg-confusion

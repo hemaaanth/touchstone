@@ -34,3 +34,28 @@ test('harvestQueryUrls uses the injected fetcher and survives a dead page', asyn
   assert.deepEqual(got, ['https://app.example.com/p?q=1']);
   assert.deepEqual(asked, [BASE, 'https://app.example.com/sitemap.xml']);
 });
+
+test('default URL generation makes no host request to a loopback fixture', async (t) => {
+  const { createServer } = await import("node:http");
+  let requests = 0;
+  const server = createServer((req, res) => {
+    requests++;
+    if (req.url === "/redirect") {
+      res.writeHead(302, { location: "/large" });
+      res.end();
+    } else {
+      res.end("<a href=\"/unexpected?q=1\">" + "a".repeat(600_000));
+    }
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  t.after(() => new Promise((resolve, reject) => server.close((err) => err ? reject(err) : resolve())));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  for (const route of ["/redirect", "/large"]) {
+    const url = origin + route;
+    assert.deepEqual(await harvestQueryUrls(url), probeUrls(url, "", ""));
+  }
+  assert.equal(requests, 0);
+});

@@ -177,8 +177,7 @@ const STRIX_FIELDS: { name: StrixSettingName; label: string; unit: string; hint:
 
 const SOURCE_WORD = { saved: "Saved", env: "Set by the server", default: "Default" } as const
 
-// The Web module's Strix limits. Strix runs in live mode only, at the same
-// time as the tool scan. Its spend counts against the run budget.
+// Saved Strix limits remain available while scanner execution is suspended.
 function StrixSection() {
   const [state, setState] = useState<StrixSettings | null | "error">(null)
   useEffect(() => {
@@ -195,7 +194,7 @@ function StrixSection() {
     <section className="flex flex-col gap-2">
       <Label>Strix</Label>
       <p className="text-xs leading-relaxed text-muted-foreground">
-        Live runs only. Strix runs at the same time as the tool scan. Its results are leads, never findings. What it spends counts against the run budget.
+        Strix is disabled pending an isolated scanner backend.
       </p>
       {state === null ? (
         <p className="text-xs text-muted-foreground">Loading…</p>

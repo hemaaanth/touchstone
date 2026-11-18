@@ -1056,8 +1056,8 @@ function tools(ws, state) {
 // A LIVE run has no lab. livePrepass (./live.mjs) binds the platform's reach
 // boundary to the workspace and scans the operator's real site instead, so every
 // later step aims at the site the run was actually pointed at.
-async function prepass(ws, { emit = () => {}, reach, image = IMAGE } = {}) {
-  if (isLive(ws)) return livePrepass(ws, { emit, reach });
+async function prepass(ws, { emit = () => {}, reach, image = IMAGE, signal } = {}) {
+  if (isLive(ws)) return livePrepass(ws, { emit, reach, signal });
   await requireImage(image, "web");
   const handle = await startLab({ image, onStart: (partial) => writeLabHandle(ws, partial) });
   writeLabHandle(ws, handle);
@@ -1244,9 +1244,6 @@ export default {
   // Live work here wants a browser and an open network, so a machine child is
   // the better host. It still runs confined against a lab.
   roam: true,
-  // A live run's lead scanners use SCAN_NETWORK (lib/live.mjs), the open bridge
-  // network. Only the request scripts and replays go through the grant gate.
-  scanNet: "open",
   system: withCandidateLine((ws) => (isLive(ws) ? liveSystem(ws) : SYSTEM)),
   tools,
   kickoff,

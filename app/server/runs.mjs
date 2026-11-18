@@ -881,16 +881,19 @@ function endFoundNothing(run, s, { code = null, signal = null } = {}) {
 
 // Run the pack's pre-pass before starting the agent with its leads.
 async function startEngine(run) {
-  if (run.ownerHash && demoFence(run)) { await endWorkspace(run); endStopped(run); return }
+  if (demoFence(run)) { await endWorkspace(run); endStopped(run); return }
   // Warm the TEE attestation cache in the background now, so the signed report is
   // already captured by the time the run settles (persistRun reads it synchronously).
   primeAttestation(runProviderObj(run), runModelIds(run))
   let leads = {}
+  const prepass = new AbortController()
+  run.prepassAbort = prepass
   try {
     const money = budgetEnv(run)
     const prep = await runExecution(run, () => packFor(readTouchstone(run.ws)).prepass?.(run.ws, {
       emit: (ev) => broadcast(run, ev),
       reach: run.reach,
+      signal: prepass.signal,
       budget: { limitUsd: Number(money.RUN_BUDGET_USD), spentUsd: Number(money.RUN_SPENT_USD) },
     }))
     chargePrepass(run, prep?.spentUsd)
@@ -905,9 +908,13 @@ async function startEngine(run) {
   } catch (err) {
     // A pre-pass failure must not sink the run: the agent can still audit from
     // source with no leads. Record the reason as diagnostic noise and continue.
-    run.stderr += `[prepass] ${String(err?.message ?? err)}\n`
-    // The view gets a generic note only: scanner error text can hold a secret.
-    broadcast(run, { t: Date.now(), ev: "prepass", ...prepassFailed() })
+    if (!prepass.signal.aborted) {
+      run.stderr += `[prepass] ${String(err?.message ?? err)}\n`
+      // The view gets a generic note only: scanner error text can hold a secret.
+      broadcast(run, { t: Date.now(), ev: "prepass", ...prepassFailed() })
+    }
+  } finally {
+    run.prepassAbort = null
   }
   // The run may have been torn down while scanning (e.g. process restart); only
   // start the agent if it is still live.
@@ -1916,8 +1923,8 @@ export function setSessionMode(id, viewOnly, { touch = false, agentPause, pauseO
 // Stop a run's work: the live audit or a follow-up reply. The worker process
 // is killed. A stop wins over any findings waiting in the exit handler;
 // the run ends as stopped, not failed. The saved agent session
-// stays, so a message continues the work. Before the agent starts (the
-// pre-pass), the stop lands as soon as the pre-pass returns.
+// stays, so a message continues the work. Stop also aborts prepass work
+// that accepts the run signal.
 export function stopRun(id) {
   const run = runs.get(id)
   if (!run) throw new Error("no such run")
@@ -1925,6 +1932,7 @@ export function stopRun(id) {
   if (!run.owner) throw new Error("another server owns this run; stop it there")
   if (run.ownerHash) {
     run.stopping = true
+    run.prepassAbort?.abort()
     broadcast(run, { t: Date.now(), ev: "stop-requested" })
     void stopDemoWorker(run).catch(() => { run.demoCleanupFailed = true; failDemoCleanup(run) })
     return { ok: true }
@@ -1936,6 +1944,7 @@ export function stopRun(id) {
   const preparing = run.replying && !child
   if (!alive && !preparing && run.status !== "running" && run.status !== "starting") throw new Error(`the run is ${run.status}; it ends on its own`)
   run.stopping = true
+  run.prepassAbort?.abort()
   void roamControl.invalidate(run).catch(() => {})
   broadcast(run, { t: Date.now(), ev: "stop-requested" })
   if (alive) child.kill("SIGTERM")

@@ -377,6 +377,7 @@ export function multiPack(members) {
       // Each module sees what the modules before it spent.
       let spentUsd = 0;
       for (const p of members) {
+        opts.signal?.throwIfAborted();
         if (typeof p.prepass !== "function") continue;
         try {
           const budget = opts.budget ? { ...opts.budget, spentUsd: Number(opts.budget.spentUsd ?? 0) + spentUsd } : undefined;
@@ -386,6 +387,7 @@ export function multiPack(members) {
           const view = prepassView(result.record);
           if (view) opts.emit?.({ ev: "module-prepass", pack: p.id, ...view });
         } catch (err) {
+          opts.signal?.throwIfAborted();
           failed.push([p.id, String(err?.message ?? err)]);
           opts.emit?.({ ev: "module-prepass", pack: p.id, total: 0, tools: [{ name: "module scan", status: "unavailable", reason: "The module scan did not finish.", leads: 0 }], failed: true });
         }

@@ -46,15 +46,18 @@ import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { createLabNetwork, removeLabNetwork } from "./lab-net.mjs";
 
-function docker(args, { timeoutMs = 30_000, maxBuffer = 16 * 1024 * 1024 } = {}) {
+function docker(args, { timeoutMs = 30_000, maxBuffer = 16 * 1024 * 1024, signal } = {}) {
   return new Promise((resolveDocker) => {
-    execFile("docker", args, { timeout: timeoutMs, maxBuffer }, (err, stdout, stderr) => {
-      resolveDocker({
+    const child = execFile("docker", args, { timeout: timeoutMs, maxBuffer, signal }, (err, stdout, stderr) => {
+      const result = {
         code: err ? (typeof err.code === "number" ? err.code : 1) : 0,
         stdout: String(stdout ?? ""),
         stderr: String(stderr ?? ""),
         timedOut: Boolean(err?.killed),
-      });
+      };
+      // execFile reports an abort before it has reaped the child.
+      if (err?.name === "AbortError") child.once("close", () => resolveDocker(result));
+      else resolveDocker(result);
     });
   });
 }
@@ -62,8 +65,10 @@ function docker(args, { timeoutMs = 30_000, maxBuffer = 16 * 1024 * 1024 } = {})
 // Fail loudly when a lab image is not built. Without this, `docker run` tries to
 // pull a local-only tag and the error reads "pull access denied". The packs have
 // no source to fall back on, so a missing image means the module cannot run.
-export async function requireImage(image, buildArg) {
-  const r = await docker(["image", "inspect", image]);
+export async function requireImage(image, buildArg, { signal } = {}) {
+  signal?.throwIfAborted();
+  const r = await docker(["image", "inspect", image], { signal });
+  signal?.throwIfAborted();
   if (r.code !== 0) {
     throw new Error(`lab image ${image} is not built. This pack has no source to fall back on, so it cannot run. Build it with: npm run build:labs -- ${buildArg}  (that is: bash scripts/build-labs.sh ${buildArg})`);
   }

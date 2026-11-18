@@ -161,26 +161,15 @@ export function probeUrls(baseUrl, html = "", sitemap = "", { limit = 5 } = {}) 
   });
 }
 
-// The two captures probeUrls reads, best effort. A dead page or sitemap is not
-// an error: the caller still gets the conventional names.
-export async function harvestQueryUrls(baseUrl, { fetchText = hostFetch, limit = 5 } = {}) {
+// Only callers with an approved capture source should pass fetchText.
+// Without one, generate conventional query URLs without host network access.
+export async function harvestQueryUrls(baseUrl, { fetchText, limit = 5 } = {}) {
+  if (!fetchText) return probeUrls(baseUrl, "", "", { limit });
   let origin;
   try { origin = new URL(baseUrl).origin; } catch { return []; }
   const grab = async (u) => { try { return await fetchText(u); } catch { return ""; } };
   const [html, sitemap] = await Promise.all([grab(baseUrl), grab(new URL("/sitemap.xml", origin).href)]);
   return probeUrls(baseUrl, html, sitemap, { limit });
-}
-
-async function hostFetch(url) {
-  const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), 15_000);
-  try {
-    const res = await fetch(url, { signal: ctl.signal, redirect: "follow", headers: { "user-agent": "touchstone-scan", accept: "text/html,application/xml,*/*" } });
-    if (!res.ok) return "";
-    return (await res.text()).slice(0, 500_000);
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 // One list, worst first. A path that two tools flag gets corroborated=true.
