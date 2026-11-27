@@ -262,26 +262,46 @@ test('sourceFingerprint and stageSources never touch lib/, test/, node_modules/,
   }
 });
 
-test('agent-run mounts the nav tools + prompt only for contracts/review, and only when the binary resolves', () => {
+test('agent-run mounts the nav tools + prompt for every pack whenever the binary resolves', () => {
   // agent-run.mjs is a runner (it executes on import), so the gate is pinned by
   // reading the one expression that decides it rather than by importing it.
   const src = readFileSync(new URL('../agent-run.mjs', import.meta.url), 'utf8');
   const gate = src.match(/const navy = (.+);/);
   assert.ok(gate, 'a single `navy` gate exists');
-  // The two code-reading packs, named once, and a joined run when any module is
-  // one of them.
-  const reads = src.match(/const readsCode = \(id\) => (.+);/);
-  assert.ok(reads, 'one `readsCode` list exists');
-  assert.match(reads[1], /id === "contracts"/);
-  assert.match(reads[1], /id === "review"/);
-  assert.equal((reads[1].match(/id ===/g) ?? []).length, 2, 'no other pack is gated in');
-  assert.match(gate[1], /pack\.readsCode === true/, 'a joined code run is gated in too');
   assert.match(gate[1], /await resolveCbmBinary\(\)\) !== null/, 'gated on the binary actually resolving');
   assert.match(src, /const navText = navy \?/, 'prompt only when navy');
-  assert.match(src, /\.\.\.pack\.tools\(ws, state\), \.\.\.\(navy \? sourceNavTools\(ws\) : \[\]\)/, 'tools only when navy');
-  // Both gated packs are real, selectable packs; every other pack is unchanged
-  // because the gate names exactly those two ids (asserted above).
-  for (const id of ['contracts', 'review']) assert.ok(PACKS[id], `${id} pack exists`);
+  assert.match(src, /\.\.\.\(navy \? sourceNavTools\(ws\) : \[\]\)/, 'tools only when navy');
+  for (const id of ['contracts', 'review', 'web']) assert.ok(PACKS[id], `${id} pack exists`);
+});
+
+test('sourceNavTools emits a stream event with query metadata on every call', async () => {
+  const fake = mkdtempSync(join(tmpdir(), 'nav-evbin-'));
+  const bin = join(fake, 'cbm');
+  writeFileSync(bin, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  const eventsFile = join(fake, 'events.jsonl');
+  const priorBin = process.env.PI_CBM_BIN;
+  const priorEv = process.env.EVENTS_FILE;
+  process.env.PI_CBM_BIN = bin;
+  process.env.EVENTS_FILE = eventsFile;
+  const ws = workspace();
+  try {
+    await call(ws, 'search_and_read_symbols', { query: 'auth', file_pattern: 'src/.*' });
+    await call(ws, 'read_symbol', { name: 'withdraw', file_path: 'src/Vault.sol', neighbors: 'both' });
+    const rows = readFileSync(eventsFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.equal(rows.length, 2);
+    assert.equal(rows[0].ev, 'search_and_read_symbols');
+    assert.equal(rows[0].query, 'auth');
+    assert.equal(rows[0].file_pattern, 'src/.*');
+    assert.equal(rows[1].ev, 'read_symbol');
+    assert.equal(rows[1].name, 'withdraw');
+    assert.equal(rows[1].file, 'src/Vault.sol');
+    assert.equal(rows[1].neighbors, 'both');
+  } finally {
+    if (priorBin === undefined) delete process.env.PI_CBM_BIN; else process.env.PI_CBM_BIN = priorBin;
+    if (priorEv === undefined) delete process.env.EVENTS_FILE; else process.env.EVENTS_FILE = priorEv;
+    rmSync(ws, { recursive: true, force: true });
+    rmSync(fake, { recursive: true, force: true });
+  }
 });
 
 test('with the engine: resolve_symbol/read_symbol on ERC20 names resolve to src/, never forge-std, test/ or out/ shadows', { skip: (await resolveCbmBinary()) ? false : 'codebase-memory-mcp binary not installed' }, async () => {

@@ -23,6 +23,7 @@ import { mkdtempSync, rmSync, readdirSync, lstatSync, linkSync, copyFileSync, mk
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Cbm, resolveCbmBinary } from "../../lib/cbm.mjs";
+import { event } from "../../lib/event.mjs";
 import { classifyPath, secretContent, SKIP_DIRS } from "../../lib/scopes-store.mjs";
 import { readFileSync } from "node:fs";
 
@@ -340,9 +341,24 @@ function mapIn(params) {
   return p;
 }
 
+function navEventMeta(params) {
+  const out = {};
+  if (typeof params?.query === "string") out.query = params.query.slice(0, 80);
+  if (typeof params?.name === "string") out.name = params.name.slice(0, 80);
+  if (typeof params?.name_pattern === "string") out.name_pattern = params.name_pattern.slice(0, 80);
+  if (typeof params?.qualified_name === "string") out.qualified_name = params.qualified_name.slice(0, 120);
+  if (typeof params?.file_path === "string") out.file = params.file_path.slice(0, 120);
+  if (typeof params?.file_pattern === "string") out.file_pattern = params.file_pattern.slice(0, 120);
+  if (typeof params?.neighbors === "string") out.neighbors = params.neighbors;
+  if (Array.isArray(params?.symbols)) out.count = params.symbols.length;
+  if (Array.isArray(params?.qualified_names)) out.count = params.qualified_names.length;
+  return out;
+}
+
 // Resolve the index, run one query method, and return its result as tool text.
 // The project name is injected here, never taken from the agent.
-async function query(ws, method, params) {
+async function query(ws, toolName, method, params) {
+  event(toolName, navEventMeta(params));
   let ready;
   try {
     ready = await ensureIndexed(ws);
@@ -394,7 +410,7 @@ function tools(ws) {
         "Resolve a symbol to its candidate locations in the indexed workspace. Give name or qualified_name, plus any disambiguators (file_path, parent_class, label, route_path, route_method). Returns candidates with file path and line range; it does not return source. Read-only.",
       parameters: obj(lookupProps),
       replay: "safe",
-      execute: async (args) => query(ws, "resolveSymbol", args),
+      execute: async (args) => query(ws, "resolve_symbol", "resolveSymbol", args),
     }),
     defineTool({
       name: "read_symbol",
@@ -408,7 +424,7 @@ function tools(ws) {
         },
       ),
       replay: "safe",
-      execute: async (args) => query(ws, "readSymbol", args),
+      execute: async (args) => query(ws, "read_symbol", "readSymbol", args),
     }),
     defineTool({
       name: "get_code_snippets",
@@ -422,7 +438,7 @@ function tools(ws) {
         },
       ),
       replay: "safe",
-      execute: async (args) => query(ws, "getCodeSnippets", args),
+      execute: async (args) => query(ws, "get_code_snippets", "getCodeSnippets", args),
     }),
     defineTool({
       name: "read_symbols",
@@ -436,7 +452,7 @@ function tools(ws) {
         },
       ),
       replay: "safe",
-      execute: async (args) => query(ws, "readSymbols", args),
+      execute: async (args) => query(ws, "read_symbols", "readSymbols", args),
     }),
     defineTool({
       name: "search_and_read_symbols",
@@ -456,7 +472,7 @@ function tools(ws) {
         },
       ),
       replay: "safe",
-      execute: async (args) => query(ws, "searchAndReadSymbols", args),
+      execute: async (args) => query(ws, "search_and_read_symbols", "searchAndReadSymbols", args),
     }),
   ];
 }
@@ -478,5 +494,5 @@ export { sourceFingerprint, stageSources, VENDOR_STAGE };
 // It tells the hunter to prefer the index and names the flat source tools as the
 // fallback, so the index is the default reading path, not a parallel mode.
 export const NAV_SYSTEM =
-  "\n\nThis codebase is also available to you through a read-only symbol index — prefer it over reading whole files blind. Use search_and_read_symbols to find entry points and sensitive code when you do not yet know names, resolve_symbol to locate a name, read_symbol to read one definition (it FAILS CLOSED on ambiguity — narrow with file_path, parent_class, label, or qualified_name), and read_symbols / get_code_snippets to pull several at once and walk callers and callees. Fall back to the pack's own file-reading tools (list_sources, read_source, and search_source where the pack has it) only when the index has no answer — for example before it has finished building, or for a file it does not cover. The index is offline and read-only; a symbol it surfaces is a lead, never a proof.";
+  "\n\nThis codebase is indexed in a read-only symbol graph — prefer it over reading whole files blind. Use search_and_read_symbols first to find entry points, auth/state checks, storage writers, and cache/quota helpers; use resolve_symbol to locate a name; use read_symbol with neighbors (callers/callees/both) to trace cross-file invariants (read_symbol FAILS CLOSED on ambiguity — narrow with file_path, parent_class, label, or qualified_name); and use read_symbols or get_code_snippets to pull related helpers together. Fall back to list_sources, read_source, and search_source when the index has no answer or for non-code config files. The index is offline and read-only; a symbol it surfaces is a lead, never a proof.";
 

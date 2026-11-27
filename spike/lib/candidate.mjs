@@ -28,7 +28,7 @@ export const WHY_UNPROVEN = "No check covers this class yet.";
 export const SEVERITIES = ["critical", "high", "medium", "low", "informational"];
 
 // The line each pack adds to its "no proof" message.
-export const CANDIDATE_HINT = "Record investigation candidates freely with record_candidate. A symptom, version, open endpoint, spam, or missing check is a lead, not a demonstrated vulnerability. If your captured attempt demonstrates an attacker capability and harm outside the oracle's coverage, use submit_candidate with report to submit an agent-evidenced finding. Include exact evidence, reproduction steps, and limitations. It remains unverified by the framework. Deterministic matches still use submit_finding.";
+export const CANDIDATE_HINT = "Record open investigation leads and real defense-in-depth weaknesses with record_candidate. Do not record ruled-out checks, confirmed defenses, or non-bugs (such as missing source maps, secrets not inlined, or properly escaped inputs) as candidates — put negative results on the Bulletin or in your final summary instead. A symptom, version, open endpoint, spam, or missing check is a lead, not a demonstrated vulnerability. If your captured attempt demonstrates an attacker capability and harm outside the oracle's coverage, use submit_candidate with report to submit an agent-evidenced finding. Include exact evidence, reproduction steps, and limitations. It remains unverified by the framework. Deterministic matches still use submit_finding.";
 export const CANDIDATE_SYSTEM = `${CANDIDATE_HINT} Candidates have no count limit. At most ${AGENT_FINDING_CAP} agent-evidenced findings per run; deterministic findings have no count limit. Do not promote observations of an existing compromise unless you demonstrate the vulnerability and attacker capability. Explain observed harm separately from potential harm. Never claim oracle verification for an agent report.`;
 export const withCandidateLine = (system) => (ws) => `${system(ws)}\n\n${CANDIDATE_SYSTEM}`;
 
@@ -281,7 +281,7 @@ export function agentFindingsState(saved = [], save = () => {}) {
 export function ideaTool(state) {
   return defineTool({
     name: "record_candidate",
-    description: "Record an investigation idea or observation. Candidates are unlimited and are not findings. State the hypothesis and the next test. Spam, exposed endpoints, scanner warnings, and coverage gaps belong here until a test demonstrates an attacker capability and harm.",
+    description: "Record an open investigation lead or real defense-in-depth weakness. Candidates are unlimited and are not findings. State the hypothesis and concrete next test. Do not record ruled-out checks, confirmed defenses, or non-bugs (put those on the Bulletin or final summary instead). Spam, exposed endpoints, scanner warnings, and coverage gaps belong here until a test demonstrates an attacker capability and harm.",
     parameters: obj({ title: str(), hypothesis: str(), next_test: str() }), replay: "safe",
     execute: async ({ title, hypothesis, next_test }) => {
       if ([title, hypothesis, next_test].some((v) => typeof v !== "string" || v.trim().length < 8 || v.length > 4000)) return text("Provide a title, hypothesis, and concrete next test (8–4000 characters each).", true);

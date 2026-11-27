@@ -2855,9 +2855,25 @@ function provenByRecord(id, events) {
   }
 }
 
+function readSavedState(id) {
+  const stateFile = path.join(RESULTS_DIR, `run-${id}.state.json`)
+  if (!existsSync(stateFile)) return null
+  try {
+    const size = statSync(stateFile).size
+    if (size > MAX_STATE_BYTES) {
+      console.warn(`[runs] saved recovery state for ${id} is ${(size / (1024 * 1024)).toFixed(1)} MiB (limit 64 MiB); skipping load`)
+      return false
+    }
+    return JSON.parse(readFileSync(stateFile, "utf8"))
+  } catch (err) {
+    console.error(`[runs] saved recovery state for ${id} is unreadable: ${String(err?.message ?? err).slice(0, 200)}`)
+    return false
+  }
+}
+
 // Turn a saved event list into a settled registry entry. Status, headline and
 // finding ids are read back from the events themselves.
-function savedRun(id, events, mtime) {
+function savedRun(id, events, mtime, preloadedSaved) {
   const alias = id.replace(/-\d{10}-\d+$/, "")
   let status = existsSync(path.join(RESULTS_DIR, `run-${id}.state.json`)) ? "starting" : "error"
   let decision = null
@@ -2898,21 +2914,7 @@ function savedRun(id, events, mtime) {
   const stopPending = events.findLastIndex((e) => e.ev === "stop-requested") > events.findLastIndex((e) => e.ev === "stopped")
   const stateFile = path.join(RESULTS_DIR, `run-${id}.state.json`)
   // A torn state file must not hide the run: it ends as an error instead.
-  let saved = null
-  if (existsSync(stateFile)) {
-    try {
-      const size = statSync(stateFile).size
-      if (size > MAX_STATE_BYTES) {
-        console.warn(`[runs] saved recovery state for ${id} is ${(size / (1024 * 1024)).toFixed(1)} MiB (limit 64 MiB); skipping load`)
-        saved = false
-      } else {
-        saved = JSON.parse(readFileSync(stateFile, "utf8"))
-      }
-    } catch (err) {
-      console.error(`[runs] saved recovery state for ${id} is unreadable: ${String(err?.message ?? err).slice(0, 200)}`)
-      saved = false
-    }
-  }
+  let saved = preloadedSaved !== undefined ? preloadedSaved : readSavedState(id)
   const mode = events.findLast((e) => e.ev === "mode")?.mode ?? (saved || {}).mode
   // A fleet cut off while its agents worked: the agents stay stopped, but the
   // proof check of what they had submitted is free, so it runs (resumeRun).
@@ -3223,7 +3225,8 @@ function loadSavedRun(id) {
       }
       if (!hasStream) stored = { rebuilt, view: events.length }
     }
-    let run = savedRun(id, events, mtime)
+    const preloadedSaved = readSavedState(id)
+    let run = savedRun(id, events, mtime, preloadedSaved)
     const deferrable = hasStream && TERMINAL.includes(run.status) && !run.interrupted && !run.cut.length && !stored && !run.ownerHash && process.env.TOUCHSTONE_DEMO !== "1" && !existsSync(path.join(RESULTS_DIR, `run-${id}.state.json`))
     if (deferrable) {
       deferStreamEvents(run, id, streamFile, recordFile)
@@ -3238,7 +3241,7 @@ function loadSavedRun(id) {
           // ignore
         }
       }
-      run = savedRun(id, full, mtime)
+      run = savedRun(id, full, mtime, preloadedSaved)
     }
     // What savedRun appended (cut-offs, a restart ending) belongs to both.
     if (stored) run.stored = { events: [...stored.rebuilt, ...events.slice(stored.view)], from: events.length }
