@@ -154,3 +154,12 @@ test("4. AROUND the gate, by its real IP, the host has no route — THE BOUNDARY
   assert.equal(r.code, 0, `expected no route to the granted host's raw IP from the confined client; got: ${r.stdout} ${r.stderr}`);
   assert.match(r.stdout, /NOREACH/);
 });
+
+test("5. a timed-out confined client container is force-removed from Docker", { skip, timeout: 60_000 }, async () => {
+  const mark = `touchstone-reach-timeout-${tag}`;
+  const r = await confine.runClient(["-e", `process.on('SIGTERM', () => {}); setInterval(() => {}, 1000); // ${mark}`], { timeoutMs: 1_500 });
+  assert.equal(r.timedOut, true);
+  assert.notEqual(r.code, 0);
+  const ps = await docker(["ps", "-a", "--no-trunc", "--format", "{{.Command}}"]);
+  assert.equal(ps.stdout.includes(mark), false, "timed-out reach client container was left running");
+});

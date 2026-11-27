@@ -33,6 +33,7 @@ import { execFile } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { basename, join } from "node:path";
+import { runLocalDocker } from "./docker-local.mjs";
 
 // Pinned by digest. The image is pulled by setup.mjs (lib/images.mjs) and never
 // pulled at run time (--pull=never), like every other tool image here.
@@ -155,11 +156,12 @@ setTimeout(() => process.exit(1), 4000);
 async function waitReady({ net, timeoutMs }) {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
-    const r = await docker([
-      "run", "--rm", "--pull=never", "--network", net,
+    const probeName = `touchstone-mitm-ready-${randomBytes(4).toString("hex")}`;
+    const r = await runLocalDocker([
+      "run", "--rm", "--pull=never", "--name", probeName, "--network", net,
       "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
       INIT_IMAGE, "node", "-e", READY_SCRIPT,
-    ], { timeoutMs: 10_000 });
+    ], { timeoutMs: 10_000, maxBuffer: 1024 * 1024, name: probeName });
     if (r.code === 0) return;
     if (Date.now() >= deadline) throw new Error(`capture: the proxy did not accept a connection within ${timeoutMs}ms`);
     await new Promise((r2) => setTimeout(r2, 250));
@@ -259,8 +261,9 @@ export async function captureThrough(ctx, client, { dir, timeoutMs = 180_000, re
     // The CA CERT (never the key) sits in that same mount; it is the only thing
     // a client has to trust.
     const certInContainer = `/app/_run/ca/${basename(proxy.caCert)}`;
+    const clientName = `touchstone-cap-client-${randomBytes(4).toString("hex")}`;
     const clientArgs = [
-      "run", "--rm", "--pull=never", "--network", ctx.net,
+      "run", "--rm", "--pull=never", "--name", clientName, "--network", ctx.net,
       "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
       "--pids-limit", "512", "--memory", "2g",
       "--user", user,
@@ -280,7 +283,7 @@ export async function captureThrough(ctx, client, { dir, timeoutMs = 180_000, re
     if (client.entrypoint) clientArgs.push("--entrypoint", client.entrypoint);
     clientArgs.push(client.image, ...client.cmd);
     // The HAR is written on the proxy's graceful stop, so it is read after it.
-    result = await docker(clientArgs, { timeoutMs, maxBuffer: 8 * 1024 * 1024 });
+    result = await runLocalDocker(clientArgs, { timeoutMs, maxBuffer: 8 * 1024 * 1024, name: clientName });
   } finally {
     await proxy.stop();
   }

@@ -28,7 +28,7 @@
 // shares the process, so this is weaker than the lab's out-of-band recorder;
 // the helper never calls global fetch, so monkeypatching fetch cannot fake it.
 import { requestWithRedirects, retrySend } from "./redirect-request.mjs";
-import { execFile } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -36,6 +36,7 @@ import { requireImage } from "./proof-http.mjs";
 import { readTouchstone, writeTouchstone } from "./sandbox.mjs";
 import { MITM_IMAGE, MITM_PORT, captureThrough } from "./intercept.mjs";
 import { captureBrowser } from "./browser-client.mjs";
+import { runLocalDocker } from "./docker-local.mjs";
 
 // The scan stage needs a route to the internet, so it runs on the default bridge
 // network and is aimed straight at the base URL. The scan only produces leads;
@@ -189,19 +190,6 @@ globalThis.buildSiwe = function buildSiwe(fields) {
 };
 `;
 
-function docker(args, { timeoutMs = 30_000 } = {}) {
-  return new Promise((resolve) => {
-    execFile("docker", args, { timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
-      resolve({
-        code: err ? (typeof err.code === "number" ? err.code : 1) : 0,
-        stdout: String(stdout ?? ""),
-        stderr: String(stderr ?? ""),
-        timedOut: Boolean(err?.killed),
-      });
-    });
-  });
-}
-
 // One live script, one throwaway container. Returns the transcript the helper
 // wrote plus the script's own output. Same shape as lib/proof-http.mjs
 // runRequestScript, so the caller's oracle code is identical for both.
@@ -231,19 +219,21 @@ export async function runLiveScript(ws, script, { timeoutMs = LIVE_SCRIPT_TIMEOU
       chmodSync(dir, 0o777);
       writeFileSync(join(dir, "run.mjs"), `${HARNESS}\n(async () => {\n${script}\n})().catch((e) => { console.error(String(e && e.stack || e)); process.exitCode = 1; });\n`);
       writeFileSync(join(dir, "transcript.jsonl"), "");
+      const name = "touchstone-live-" + randomBytes(6).toString("hex");
       // --init: tini reaps a script that leaves a dangling timer, so one hung
       // attempt cannot hold the queue (same reason as the lab runner).
-      const r = await docker([
+      // --name + runLocalDocker: removes the container on timeout or CLI error.
+      const r = await runLocalDocker([
         // Mounted under /app (not /work) and run from there: the image's own
         // node_modules sit at /app, which is where `import "ethers"` resolves.
-        "run", "--rm", "--init", "--pull=never", "--network", t.net, ...HARDEN,
+        "run", "--rm", "--init", "--pull=never", "--name", name, "--network", t.net, ...HARDEN,
         "-v", `${dir}:/app/_run`, "-w", "/app",
         "-e", `TOUCHSTONE_BASE_URL=${t.baseUrl}`,
         "-e", `TOUCHSTONE_SCOPE_PROXY=${t.gate}`,
         "-e", `TOUCHSTONE_SESSION=${sessionEnv(t)}`,
         "-e", "TOUCHSTONE_TRANSCRIPT=/app/_run/transcript.jsonl",
         "--entrypoint", "node", t.image, "/app/_run/run.mjs",
-      ], { timeoutMs });
+      ], { timeoutMs, maxBuffer: 16 * 1024 * 1024, name });
       const transcript = readFileSync(join(dir, "transcript.jsonl"), "utf8")
         .split("\n")
         .filter(Boolean)

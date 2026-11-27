@@ -41,12 +41,12 @@
 // (lib/scope-proxy.mjs on its own) remains the default for tests and for any
 // caller that runs on the host.
 import { execFile } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync, chmodSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, dirname } from "node:path";
+import { rmSync } from "node:fs";
+import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
 import { createLabNetwork, removeLabNetwork } from "./lab-net.mjs";
+import { runLocalDocker } from "./docker-local.mjs";
 
 const LIB_DIR = dirname(fileURLToPath(import.meta.url));
 const PROXY_IMAGE = "node:20-slim@sha256:2cf067cfed83d5ea958367df9f966191a942351a2df77d6f0193e162b5febfc0";
@@ -112,14 +112,27 @@ export async function confineReach({ allowedHosts = [], allowPrivate = false, ne
   const netClient = `touchstone-reach-client-${tag}`;
   const proxyName = `touchstone-reach-proxy-${tag}`;
   const createdNets = [];
+  const activeContainers = new Set();
   let entryDir = null;
 
   const cleanup = async () => {
-    await docker(["rm", "-f", proxyName]);
+    const names = [...activeContainers, proxyName];
+    activeContainers.clear();
+    await Promise.all(names.map((n) => docker(["rm", "-f", n], { timeoutMs: 10_000 })));
     for (const n of createdNets) await removeLabNetwork(n, { docker });
     if (entryDir) { try { rmSync(entryDir, { recursive: true, force: true }); } catch { /* ignore */ } }
   };
   const fail = async (msg) => { await cleanup(); throw new Error(`confineReach: ${msg}`); };
+
+  const runNamed = async (prefix, args, { timeoutMs, maxBuffer = 16 * 1024 * 1024 }) => {
+    const name = `${prefix}-${randomBytes(4).toString("hex")}`;
+    activeContainers.add(name);
+    try {
+      return await runLocalDocker(["run", "--rm", "--pull=never", "--name", name, ...args], { timeoutMs, maxBuffer, name });
+    } finally {
+      activeContainers.delete(name);
+    }
+  };
 
   // The client network: --internal, so a container on it has no default route.
   const nc = await createLabNetwork(netClient, ["--internal"], { docker });
@@ -184,7 +197,7 @@ export async function confineReach({ allowedHosts = [], allowPrivate = false, ne
     // command. Its sole route off-network is the proxy at gateUrl; every other
     // address is unreachable (no route), so a bypass attempt cannot leave.
     runClient: (nodeArgs, { timeoutMs = 20_000 } = {}) =>
-      docker(["run", "--rm", "--pull=never", "--network", netClient, ...HARDEN, "--entrypoint", "node", PROXY_IMAGE, ...nodeArgs], { timeoutMs }),
+      runNamed("touchstone-reach-client", ["--network", netClient, ...HARDEN, "--entrypoint", "node", PROXY_IMAGE, ...nodeArgs], { timeoutMs }),
 
     // Run a live run's TOOL inside the boundary — the dispatch primitive the
     // targets.mjs doc names as the last missing step. This is the confined
@@ -208,7 +221,7 @@ export async function confineReach({ allowedHosts = [], allowPrivate = false, ne
     runConfined: (cmd, { image = PROXY_IMAGE, entrypoint = null, ws = null, user = null, env = {}, timeoutMs = 60_000, maxBuffer = 16 * 1024 * 1024 } = {}) => {
       const gate = gateUrl;
       const args = [
-        "run", "--rm", "--pull=never", "--network", netClient, ...HARDEN,
+        "--network", netClient, ...HARDEN,
         ...(ws ? ["-v", `${ws}:/work`, "-w", "/work"] : []),
         ...(user ? ["--user", user] : []),
         "-e", `HTTP_PROXY=${gate}`, "-e", `http_proxy=${gate}`,
@@ -218,7 +231,7 @@ export async function confineReach({ allowedHosts = [], allowPrivate = false, ne
         ...(entrypoint ? ["--entrypoint", entrypoint] : []),
         image, ...cmd,
       ];
-      return docker(args, { timeoutMs, maxBuffer });
+      return runNamed("touchstone-reach-tool", args, { timeoutMs, maxBuffer });
     },
     stop: cleanup,
   };

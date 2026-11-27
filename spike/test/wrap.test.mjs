@@ -11,7 +11,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { entrypointFlag, hostPins, mountFlags, runTool, sarifLeads } from "../lib/wrap.mjs";
+import { entrypointFlag, hostPins, mountFlags, runLocalDocker, runTool, sarifLeads } from "../lib/wrap.mjs";
 import { planRemote } from "../lib/daytona.mjs";
 import { mergeStatic } from "../lib/ensemble.mjs";
 
@@ -259,6 +259,47 @@ test("runTool: no mounts option gives the old argv word for word; mounts follow 
     const at = args.indexOf(`${dir}:/work`) + 3;
     assert.deepEqual(args.slice(at, at + 2), ["-v", `${realpathSync(join(dir, "std"))}:/std:ro`]);
     await assert.rejects(runTool({ image, cmd: [], ws: dir, mounts: [["/var/run/docker.sock", "/s"]] }), /mounts/);
+  } finally {
+    process.env.PATH = path;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("runLocalDocker removes a named container on maxBuffer overflow or Docker CLI error 125, not on normal tool exits", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wrap-cleanup-"));
+  const log = join(dir, "calls.log");
+  const path = process.env.PATH;
+  try {
+    writeFileSync(join(dir, "docker"), [
+      "#!/bin/sh",
+      `printf '%s\\n' "$*" >> ${JSON.stringify(log)}`,
+      'if [ "$1" = "rm" ]; then exit 0; fi',
+      'case "$*" in',
+      '  *MODE_OVERFLOW*) head -c 4096 /dev/zero | tr "\\0" "a"; exit 0 ;;',
+      '  *MODE_CLI_ERR*) exit 125 ;;',
+      '  *MODE_TOOL_ERR*) exit 2 ;;',
+      '  *) exit 0 ;;',
+      'esac',
+    ].join("\n") + "\n", { mode: 0o755 });
+    process.env.PATH = dir + ":" + path;
+
+    const over = await runLocalDocker(["run", "--rm", "--name", "c-over", "img", "MODE_OVERFLOW"], { name: "c-over", maxBuffer: 512, timeoutMs: 5_000 });
+    assert.notEqual(over.code, 0);
+
+    const cliErr = await runLocalDocker(["run", "--rm", "--name", "c-125", "img", "MODE_CLI_ERR"], { name: "c-125", timeoutMs: 5_000 });
+    assert.equal(cliErr.code, 125);
+
+    const toolErr = await runLocalDocker(["run", "--rm", "--name", "c-tool", "img", "MODE_TOOL_ERR"], { name: "c-tool", timeoutMs: 5_000 });
+    assert.equal(toolErr.code, 2);
+
+    const ok = await runLocalDocker(["run", "--rm", "--name", "c-ok", "img", "MODE_OK"], { name: "c-ok", timeoutMs: 5_000 });
+    assert.equal(ok.code, 0);
+
+    const calls = readFileSync(log, "utf8").trim().split("\n");
+    assert(calls.includes("rm -f c-over"), "maxBuffer overflow must remove the named container");
+    assert(calls.includes("rm -f c-125"), "Docker CLI error 125 must remove the named container");
+    assert(!calls.includes("rm -f c-tool"), "normal tool exit 2 should not force rm");
+    assert(!calls.includes("rm -f c-ok"), "normal exit 0 should not force rm");
   } finally {
     process.env.PATH = path;
     rmSync(dir, { recursive: true, force: true });

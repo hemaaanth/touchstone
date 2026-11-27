@@ -9,7 +9,7 @@ import { docker, dockerReady } from "../lib/reach-confine.mjs";
 import { createLabNetwork, removeLabNetwork } from "../lib/lab-net.mjs";
 
 const IMAGE = "node:20-slim@sha256:2cf067cfed83d5ea958367df9f966191a942351a2df77d6f0193e162b5febfc0";
-const MODULES = ["reach-confine.mjs", "lab-net.mjs", "scope-proxy.mjs", "grant-store.mjs", "public-suffix.mjs"];
+const MODULES = ["reach-confine.mjs", "docker-local.mjs", "lab-net.mjs", "scope-proxy.mjs", "grant-store.mjs", "public-suffix.mjs"];
 
 test("a sealed release proxy reaches a granted lab and still blocks other hosts", { timeout: 90_000 }, async (t) => {
   const ready = await dockerReady();
