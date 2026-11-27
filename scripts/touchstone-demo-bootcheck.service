@@ -2,9 +2,9 @@
 # boot-sensitive prerequisites and reports a failed end-to-end check.
 [Unit]
 Description=Touchstone demo boot check
-After=network-online.target docker.service touchstone-demo.service
+After=network-online.target docker.service touchstone-demo.service touchstone-demo-proxy.socket
 Requires=docker.service
-Wants=network-online.target
+Wants=network-online.target touchstone-demo-proxy.socket
 
 [Service]
 Type=oneshot
