@@ -18,11 +18,12 @@
 //      itself; the operator can dismiss any finding later from the ledger.
 import { spawn } from "node:child_process"
 import { DatabaseSync } from "node:sqlite"
-import { mkdirSync, writeFileSync, appendFileSync, rmSync, readFileSync, readdirSync, renameSync, statSync, lstatSync, existsSync, realpathSync, readlinkSync, openSync, closeSync, fstatSync, constants as fsc } from "node:fs"
+import { mkdirSync, writeFileSync, appendFileSync, rmSync, readFileSync, readdirSync, renameSync, statSync, lstatSync, existsSync, realpathSync, readlinkSync, openSync, readSync, closeSync, fstatSync, constants as fsc } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { createHash, randomUUID } from "node:crypto"
+import { StringDecoder } from "node:string_decoder"
 import { cleanupWorkspace, readTouchstone } from "../../spike/lib/sandbox.mjs"
 import { requireRoamReady } from "../../spike/lib/daytona-setup.mjs"
 import { execConfig, closeRun } from "../../spike/lib/daytona.mjs"
@@ -379,11 +380,29 @@ function release(run) {
   run.owner = null
 }
 
+// Strip embedded repo file contents from checkpoints once the workspace is
+// already written on disk (phase !== "setup"), so large monorepo scopes do not
+// write hundreds of megabytes into run-<id>.state.json.
+function slimTargetForState(target, phase) {
+  if (!target || phase === "setup" || typeof target !== "object") return target
+  const out = { ...target }
+  if (Array.isArray(out.files)) delete out.files
+  if (Array.isArray(out.members)) {
+    out.members = out.members.map((m) => {
+      if (!m || typeof m !== "object" || !Array.isArray(m.files)) return m
+      const copy = { ...m }
+      delete copy.files
+      return copy
+    })
+  }
+  return out
+}
+
 function savePhase(run, phase) {
   run.phase = phase
   if (!run.stateFile) return
   const next = `${run.stateFile}.tmp`
-  writeFileSync(next, JSON.stringify({ demoResources: run.demoResources, ownerHash: run.ownerHash, deadlineAt: run.deadlineAt, requestId: run.requestId, requestHash: run.requestHash, ws: run.ws, target: run.target, ...(run.packs ? { packs: run.packs } : {}), grantIds: run.grantIds, phase, mode: modeOf(run) ?? run.mode, ...roamSelectionOf(run), modules: run.modules, budget: run.budget, provider: run.provider, model: run.model, leads: run.leads ?? {}, prepass: run.prepass ?? null, settled: run.settled ?? null }), { mode: 0o600 })
+  writeFileSync(next, JSON.stringify({ demoResources: run.demoResources, ownerHash: run.ownerHash, deadlineAt: run.deadlineAt, requestId: run.requestId, requestHash: run.requestHash, ws: run.ws, target: slimTargetForState(run.target, phase), ...(run.packs ? { packs: run.packs } : {}), grantIds: run.grantIds, phase, mode: modeOf(run) ?? run.mode, ...roamSelectionOf(run), modules: run.modules, budget: run.budget, provider: run.provider, model: run.model, leads: run.leads ?? {}, prepass: run.prepass ?? null, settled: run.settled ?? null }), { mode: 0o600 })
   renameSync(next, run.stateFile)
 }
 
@@ -1623,10 +1642,35 @@ function libraryTarget(run) {
 // left the credential there. At boot, take it out: scrub with the library
 // credential, or delete the workspace when the library has none. The mark
 // leaves the record only after that.
+// Avoid JSON.parsing hundreds of megabytes of legacy .workspace.json on boot
+// just to check whether `restored: true` is set. For large files, check the
+// head and tail first (writeWorkspace always appends `restored: true` at top
+// level); only parse if the marker might be present.
+const LARGE_WORKSPACE_BYTES = 16 * 1024 * 1024
+function workspaceMayBeRestored(id) {
+  const file = workspaceFile(id)
+  const st = lstatSync(file, { throwIfNoEntry: false })
+  if (!st || !st.isFile()) return false
+  if (st.size <= LARGE_WORKSPACE_BYTES) return true
+  const fd = openSync(file, "r")
+  try {
+    const sample = Math.min(4096, st.size)
+    const buf = Buffer.allocUnsafe(sample)
+    const n1 = readSync(fd, buf, 0, sample, 0)
+    if (buf.subarray(0, n1).toString("utf8").includes('"restored":true')) return true
+    const tailOffset = Math.max(0, st.size - sample)
+    const n2 = readSync(fd, buf, 0, sample, tailOffset)
+    return buf.subarray(0, n2).toString("utf8").includes('"restored":true')
+  } finally {
+    closeSync(fd)
+  }
+}
+
 function cleanRestored(run) {
   if (!run || !idle(run) || run.owner) return
   let mine = false
   try {
+    if (!workspaceMayBeRestored(run.id)) return
     const rec = readWorkspace(run.id)
     if (!rec?.restored || !(mine = own(run))) return // a live owner still answers: its own ending scrubs
     const ws = checkedWorkspace(rec.ws, run.id)
@@ -2600,15 +2644,45 @@ const APP_RUN = /^run-([a-z0-9.-]+-\d{10}-\d+)\.(stream\.jsonl|state\.json|json)
 // The same form, for an id that comes from file content and goes into a path.
 const isRunId = (id) => APP_RUN.test(`run-${id}.json`)
 
-function readJsonl(file) {
+const STREAM_DELTA_LINE = /"ev"\s*:\s*"(?:assistant|thinking|artifact)-delta"/
+const MAX_STATE_BYTES = 64 * 1024 * 1024
+
+// Stream JSONL in fixed-size chunks instead of loading a 100+ MB file and
+// splitting every line into memory at once. When `skipDeltas` is true, bulky
+// text-delta lines are skipped before JSON.parse so startup scans stay small.
+function readJsonl(file, { skipDeltas = false } = {}) {
   const out = []
-  for (const line of readFileSync(file, "utf8").split("\n")) {
-    if (!line.trim()) continue
+  const fd = openSync(file, "r")
+  const chunk = Buffer.allocUnsafe(1024 * 1024)
+  const decoder = new StringDecoder("utf8")
+  let carry = ""
+  const pushLine = (line) => {
+    if (!line.trim()) return
+    if (skipDeltas && STREAM_DELTA_LINE.test(line)) return
     try {
       out.push(JSON.parse(line))
     } catch {
       /* a torn last line from a crash */
     }
+  }
+  try {
+    for (;;) {
+      const n = readSync(fd, chunk, 0, chunk.length, null)
+      if (n <= 0) break
+      const text = carry + decoder.write(chunk.subarray(0, n))
+      let start = 0
+      for (;;) {
+        const nl = text.indexOf("\n", start)
+        if (nl < 0) break
+        pushLine(text.slice(start, nl))
+        start = nl + 1
+      }
+      carry = text.slice(start)
+    }
+    carry += decoder.end()
+    if (carry) pushLine(carry)
+  } finally {
+    closeSync(fd)
   }
   return out
 }
@@ -2827,7 +2901,13 @@ function savedRun(id, events, mtime) {
   let saved = null
   if (existsSync(stateFile)) {
     try {
-      saved = JSON.parse(readFileSync(stateFile, "utf8"))
+      const size = statSync(stateFile).size
+      if (size > MAX_STATE_BYTES) {
+        console.warn(`[runs] saved recovery state for ${id} is ${(size / (1024 * 1024)).toFixed(1)} MiB (limit 64 MiB); skipping load`)
+        saved = false
+      } else {
+        saved = JSON.parse(readFileSync(stateFile, "utf8"))
+      }
     } catch (err) {
       console.error(`[runs] saved recovery state for ${id} is unreadable: ${String(err?.message ?? err).slice(0, 200)}`)
       saved = false
@@ -3073,14 +3153,49 @@ function adoptOrphans() {
   }
 }
 
+function loadFullStreamEvents(id, streamFile, recordFile, run) {
+  const full = readJsonl(streamFile)
+  provenByRecord(id, full)
+  if (full.length && existsSync(recordFile)) {
+    try {
+      measuredAtLoad(id, full, JSON.parse(readFileSync(recordFile, "utf8")).result)
+    } catch {
+      // an unreadable record: provenByRecord already reads it as not proven
+    }
+  }
+  if (TERMINAL.includes(run.status) && !full.some((e) => e.ev === "closed") && !existsSync(path.join(RESULTS_DIR, `run-${id}.state.json`))) {
+    const end = full.findLast((e) => typeof e.t === "number")?.t ?? run.startedAt ?? Date.now()
+    full.push({ t: end, ev: "closed" })
+  }
+  return full
+}
+
+function deferStreamEvents(run, id, streamFile, recordFile) {
+  Object.defineProperty(run, "events", {
+    configurable: true,
+    enumerable: true,
+    get() {
+      const full = loadFullStreamEvents(id, streamFile, recordFile, run)
+      Object.defineProperty(run, "events", { value: full, writable: true, configurable: true, enumerable: true })
+      return full
+    },
+    set(value) {
+      Object.defineProperty(run, "events", { value, writable: true, configurable: true, enumerable: true })
+    },
+  })
+}
+
 function loadSavedRun(id) {
   try {
     const streamFile = path.join(RESULTS_DIR, `run-${id}.stream.jsonl`)
     const recordFile = path.join(RESULTS_DIR, `run-${id}.json`)
+    const hasStream = existsSync(streamFile)
     let events
     let mtime
-    if (existsSync(streamFile)) {
-      events = readJsonl(streamFile)
+    if (hasStream) {
+      // First pass skips bulky text-delta lines so loading hundreds of historical
+      // runs does not exhaust memory. Active/interrupted runs re-read full below.
+      events = readJsonl(streamFile, { skipDeltas: true })
       provenByRecord(id, events)
       mtime = statSync(streamFile).mtimeMs
     } else if (existsSync(recordFile)) {
@@ -3106,9 +3221,25 @@ function loadSavedRun(id) {
       } catch {
         // an unreadable record: provenByRecord already reads it as not proven
       }
-      if (!existsSync(streamFile)) stored = { rebuilt, view: events.length }
+      if (!hasStream) stored = { rebuilt, view: events.length }
     }
-    const run = savedRun(id, events, mtime)
+    let run = savedRun(id, events, mtime)
+    const deferrable = hasStream && TERMINAL.includes(run.status) && !run.interrupted && !run.cut.length && !stored && !run.ownerHash && process.env.TOUCHSTONE_DEMO !== "1" && !existsSync(path.join(RESULTS_DIR, `run-${id}.state.json`))
+    if (deferrable) {
+      deferStreamEvents(run, id, streamFile, recordFile)
+    } else if (hasStream) {
+      // Non-settled or demo runs need the complete event history in memory.
+      const full = readJsonl(streamFile)
+      provenByRecord(id, full)
+      if (full.length && existsSync(recordFile)) {
+        try {
+          measuredAtLoad(id, full, JSON.parse(readFileSync(recordFile, "utf8")).result)
+        } catch {
+          // ignore
+        }
+      }
+      run = savedRun(id, full, mtime)
+    }
     // What savedRun appended (cut-offs, a restart ending) belongs to both.
     if (stored) run.stored = { events: [...stored.rebuilt, ...events.slice(stored.view)], from: events.length }
     if (process.env.TOUCHSTONE_DEMO === "1" || run.ownerHash) {
@@ -3136,7 +3267,7 @@ function loadSavedRun(id) {
       saveCut(run)
       release(run)
     }
-    if (TERMINAL.includes(run.status) && !run.events.some((e) => e.ev === "closed") && existsSync(path.join(RESULTS_DIR, `run-${id}.state.json`))) {
+    if (TERMINAL.includes(run.status) && existsSync(path.join(RESULTS_DIR, `run-${id}.state.json`)) && !run.events.some((e) => e.ev === "closed")) {
       ensureFiles(run)
       if (own(run)) {
         try {
