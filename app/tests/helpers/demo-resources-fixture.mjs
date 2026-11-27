@@ -12,7 +12,7 @@ import { registerHooks } from "node:module";
 import { armDemoDeadline, stopDemoWorker } from "../../server/demo-lifecycle.mjs";
 import { checkDemoResourceRuntime, createDemoResources, currentDemoResources, demoResourcesComplete, reopenDemoResources, settleDemoResources, spawnDemoWorker, withDemoResources } from "../../../spike/lib/demo-resources.mjs";
 // Public execution is local; do not load the unrelated remote SDK graph.
-const remote = "data:text/javascript," + encodeURIComponent("export const SOLC_VERSION='0.8.38';export const daytonaOn=()=>false;export const closeRun=async()=>{};export const remoteDocker=()=>{throw Error('Remote execution forbidden')};");
+const remote = "data:text/javascript," + encodeURIComponent("export const SOLC_VERSION='0.8.38';export const daytonaOn=()=>false;export const closeRun=async()=>{};export const remoteDocker=async()=>{if((process.env.TOUCHSTONE_EXEC||'local').toLowerCase()==='daytona')throw Error('Remote execution forbidden');return null;};");
 const remoteHook = registerHooks({ resolve(spec, ctx, next) { return spec === "./daytona.mjs" && ctx.parentURL?.endsWith("/spike/lib/sandbox.mjs") ? { url: remote, shortCircuit: true } : next(spec, ctx); } });
 const { cleanupWorkspace, forgeTest, forgeTestJson } = await import("../../../spike/lib/sandbox.mjs");
 remoteHook.deregister();

@@ -1,7 +1,7 @@
 import "../../../spike/test/helpers/isolated-env.mjs";
 import { readFileSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
-const remote = "data:text/javascript," + encodeURIComponent("export const SOLC_VERSION='0.8.38';export const daytonaOn=()=>false;export const closeRun=async()=>{};export const remoteDocker=()=>{throw Error('Remote execution forbidden')};");
+const remote = "data:text/javascript," + encodeURIComponent("export const SOLC_VERSION='0.8.38';export const daytonaOn=()=>false;export const closeRun=async()=>{};export const remoteDocker=async()=>{if((process.env.TOUCHSTONE_EXEC||'local').toLowerCase()==='daytona')throw Error('Remote execution forbidden');return null;};");
 const hooks = registerHooks({ resolve(spec, ctx, next) { return spec === "./daytona.mjs" && ctx.parentURL?.endsWith("/spike/lib/sandbox.mjs") ? { url: remote, shortCircuit: true } : next(spec, ctx); } });
 const { forgeTest, forgeTestJson, warmSolc } = await import("../../../spike/lib/sandbox.mjs");
 hooks.deregister();

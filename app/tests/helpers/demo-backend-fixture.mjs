@@ -1,5 +1,6 @@
 // Invoked in a private Node process. No real worker, model, network, dotenv or owner store.
 import { mock } from "node:test";
+import * as cp from "node:child_process";
 import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
 import assert from "node:assert/strict";
@@ -15,8 +16,8 @@ fs.mkdirSync(config.stores.TOUCHSTONE_RESULTS_DIR, { recursive: true });
 const realResources = phase.startsWith("resources") ? await import("../../../spike/lib/demo-resources.mjs") : null;
 globalThis.fetch = () => { throw Error("Network forbidden"); };
 globalThis.__touchstoneRuns = { runs: new Map(), retry: null, swept: true };
-const nativeFs = { ...fs }, nativeFsp = { ...fsp };
-delete nativeFs.default; delete nativeFsp.default;
+const nativeCp = { ...cp }, nativeFs = { ...fs }, nativeFsp = { ...fsp };
+delete nativeCp.default; delete nativeFs.default; delete nativeFsp.default;
 const reads = [];
 mock.module("node:fs", { exports: { ...nativeFs, existsSync(file) { if (String(file).endsWith("/.env.local")) throw Error("Dotenv forbidden"); return nativeFs.existsSync(file); }, readFileSync(file, ...rest) { if (String(file).endsWith("/.env.local")) throw Error("Dotenv forbidden"); return nativeFs.readFileSync(file, ...rest); } } });
 mock.module("node:fs/promises", { exports: { ...nativeFsp, readFile(file, ...rest) { reads.push(String(file)); return nativeFsp.readFile(file, ...rest); } } });
@@ -27,7 +28,7 @@ const spawnFake = () => {
   child.kill = (signal) => { child.signalCode = signal; queueMicrotask(() => child.emit("exit", null, signal)); return true; };
   children.push(child); return child;
 };
-mock.module("node:child_process", { exports: { spawn: spawnFake } });
+mock.module("node:child_process", { exports: { ...nativeCp, spawn: spawnFake } });
 assert.equal((await import("node:child_process")).spawn, spawnFake);
 const target = (id) => ({ id, title: id, kind: "lab", pack: "contracts", links: [] });
 const provider = { id: "near", label: "NEAR AI Cloud", baseUrl: "https://cloud-api.near.ai/v1", models: { "ds-abl": { id: "deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated", input: .3, output: 1.2 } } };

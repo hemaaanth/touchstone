@@ -78,8 +78,11 @@ export function demoSessions(config, secret = sessionSecret(config.secretFile), 
         if (typeof real !== "string" || !isIP(real)) throw fail(400, "Proxy must supply one valid X-Real-IP address.");
         ip = normalize(real);
       }
-      // Canonicalize IPv6 text so spelling changes cannot reset a quota.
-      ip = new SocketAddress({ address: ip, family: isIP(ip) === 4 ? "ipv4" : "ipv6" }).address;
+      // Canonicalize IPv6 text so spelling changes cannot reset a quota
+      // (URL normalizes RFC 5952 identically in both Node and Bun).
+      ip = isIP(ip) === 4
+        ? new SocketAddress({ address: ip, family: "ipv4" }).address
+        : new URL(`http://[${ip}]/`).hostname.slice(1, -1);
       return hmac(`ip:${ip}`);
     },
   };
