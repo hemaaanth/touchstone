@@ -95,7 +95,7 @@ export const MANIFEST = [
     file: "spike/packs/web/Dockerfile.browser", context: "spike/packs/web",
     note: "Chromium + Playwright, the browser client of a capture. ~1.9 GB and optional." },
   { tag: "touchstone/web-browser:stream", group: "web", kind: "build", optional: true,
-    file: "spike/packs/web/Dockerfile.stream", context: "spike.",
+    file: "spike/packs/web/Dockerfile.stream", context: "spike",
     note: "The streamed browser (Xvfb, openbox, Voxl) for human takeover. Built ON TOP of touchstone/web-browser:1.65.1, so build that first." },
   { tag: "mitmproxy/mitmproxy:12.3.1", group: "web", kind: "pull",
     ref: "mitmproxy/mitmproxy:12.3.1@sha256:2711066c855659b5af8b1dbb84494ed3eff69b42ece439c60b4fe09a2db829d4",

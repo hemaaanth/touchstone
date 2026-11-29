@@ -204,6 +204,7 @@ const UNPINNED_BASES = {
 };
 
 test("every local build pins its base images by digest (named exceptions only)", () => {
+  const localBuilds = new Set(MANIFEST.filter((x) => x.kind === "build").map((x) => x.tag));
   const loose = [];
   for (const m of MANIFEST.filter((x) => x.kind === "build")) {
     const file = join(ROOT, m.file ?? join(m.context, "Dockerfile"));
@@ -212,7 +213,7 @@ test("every local build pins its base images by digest (named exceptions only)",
       const f = /^\s*FROM\s+(?:--platform=\S+\s+)?(\S+)(?:\s+AS\s+(\S+))?/i.exec(line);
       if (!f) continue;
       const [, image, alias] = f;
-      if (!stages.has(image) && image !== "scratch" && !/@sha256:[0-9a-f]{64}$/.test(image) && !UNPINNED_BASES[image]) loose.push(`${image} (${file.slice(ROOT.length + 1)})`);
+      if (!stages.has(image) && image !== "scratch" && !localBuilds.has(image) && !/@sha256:[0-9a-f]{64}$/.test(image) && !UNPINNED_BASES[image]) loose.push(`${image} (${file.slice(ROOT.length + 1)})`);
       if (alias) stages.add(alias);
     }
   }
