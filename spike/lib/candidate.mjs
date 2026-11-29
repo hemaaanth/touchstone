@@ -536,25 +536,52 @@ function headerValue(headers, name) {
   return null;
 }
 
-function httpTargets(evidence) {
+const HTTP_REF_RE = /\b(GET|POST|PUT|PATCH|DELETE|HEAD)\s+`?(?:https?:\/\/[^\s"'`),<>\/]+)?(\/[A-Za-z0-9._~:/?#[\]@!$&'*+,;=%-]*)/gi;
+const NEXT_ACTION_RE = /\bnext-action\s*[:=]\s*["'`]?([0-9a-f]{16,80})\b/gi;
+
+function addHttpTarget(method, rawPath, status, { mutating, reads, pathWords }) {
+  const m = String(method ?? "").toUpperCase();
+  if (!m || m === "OPTIONS") return;
+  const { path, pathWords: segs } = normalizeHttpPath(rawPath);
+  for (const w of segs) pathWords.add(w);
+  const key = `${m} ${path}`;
+  if (MUTATING_METHODS.has(m)) mutating.add(key);
+  else if (status !== 404) reads.add(key);
+}
+
+function httpTargets(evidence, meta = null) {
   const actions = new Set();
   const mutating = new Set();
   const reads = new Set();
   const pathWords = new Set();
-  if (evidence?.kind !== "transcript" || !Array.isArray(evidence.transcript)) return { actions, targets: new Set(), pathWords };
-  for (const entry of evidence.transcript) {
-    const method = String(entry?.method ?? "").toUpperCase();
-    if (!method || method === "OPTIONS") continue;
-    const status = Number(entry?.status ?? 0);
-    const { path, pathWords: segs } = normalizeHttpPath(entry?.path);
-    for (const w of segs) pathWords.add(w);
-    const actionId = headerValue(entry?.reqHeaders, "next-action");
-    if (actionId && status !== 404 && status !== 409) actions.add(`action:${actionId}`);
-    const key = `${method} ${path}`;
-    if (MUTATING_METHODS.has(method)) mutating.add(key);
-    else if (status !== 404) reads.add(key);
+  if (evidence?.kind === "transcript" && Array.isArray(evidence.transcript)) {
+    for (const entry of evidence.transcript) {
+      const status = Number(entry?.status ?? 0);
+      const actionId = headerValue(entry?.reqHeaders, "next-action");
+      if (actionId && status !== 404 && status !== 409) actions.add(`action:${actionId}`);
+      addHttpTarget(entry?.method, entry?.path, status, { mutating, reads, pathWords });
+    }
+    return { actions, targets: mutating.size ? mutating : reads, pathWords };
   }
-  return { actions, targets: mutating.size ? mutating : reads, pathWords };
+  if (evidence?.kind === "session") {
+    const blobs = [
+      meta?.title,
+      ...(Array.isArray(meta?.cites) ? meta.cites : []),
+      ...(Array.isArray(meta?.report?.reproduction_steps) ? meta.report.reproduction_steps : []),
+      meta?.report?.attacker_capability,
+      meta?.report?.observed_result,
+    ].filter((s) => typeof s === "string" && s);
+    for (const blob of blobs) {
+      for (const m of blob.matchAll(HTTP_REF_RE)) {
+        addHttpTarget(m[1], m[2], 200, { mutating, reads, pathWords });
+      }
+      for (const m of blob.matchAll(NEXT_ACTION_RE)) {
+        actions.add(`action:${m[1].toLowerCase()}`);
+      }
+    }
+    return { actions, targets: mutating.size ? mutating : reads, pathWords };
+  }
+  return { actions, targets: new Set(), pathWords };
 }
 
 function stemWord(w) {
@@ -591,13 +618,14 @@ function overlapStats(a, b) {
 }
 
 // Detect when a second agent (or coordinator) re-submits an agent-evidenced
-// finding for the same HTTP surface and root cause using a different script.
-export function duplicateAgentFinding({ pack, title, report, evidence, existing }) {
-  const cur = httpTargets(evidence);
+// finding for the same HTTP surface and root cause using a different script or
+// free-roam session.
+export function duplicateAgentFinding({ pack, title, cites = [], report, evidence, existing }) {
+  const cur = httpTargets(evidence, { title, cites, report });
   if (!cur.actions.size && !cur.targets.size) return null;
   for (const f of existing ?? []) {
     if (!samePack(f, { pack })) continue;
-    const prev = httpTargets(f.evidence);
+    const prev = httpTargets(f.evidence, { title: f.title, cites: f.cites, report: f.report });
     const sharedAction = [...cur.actions].find((a) => prev.actions.has(a)) ?? null;
     const sharedTarget = [...cur.targets].find((t) => prev.targets.has(t)) ?? null;
     if (!sharedAction && !sharedTarget) continue;
@@ -680,7 +708,7 @@ export async function checkCandidate({ pack, state, lookup, args, scrub = scrubV
   const line = (t) => scrubText(scrubLine(known(String(t ?? ""))));
   const cleanTitle = line(own ? own.title : args.title);
   if (reporting) {
-    const dupFinding = duplicateAgentFinding({ pack, title: cleanTitle, report, evidence: attempt.evidence, existing: state.agentFindings });
+    const dupFinding = duplicateAgentFinding({ pack, title: cleanTitle, cites, report, evidence: attempt.evidence, existing: state.agentFindings });
     if (dupFinding) {
       const ack = typeof args.distinct_from === "string" ? args.distinct_from.trim() : "";
       if (ack !== dupFinding.existing.poc) {

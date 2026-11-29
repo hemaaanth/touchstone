@@ -274,3 +274,115 @@ test("cross-agent duplicate HTTP agent-findings are refused, while distinct bugs
   assert.equal(reloaded.agentFindings[0].submittedBy, "a-75");
   assert.equal(reloaded.agentFindings.at(-1).submittedBy, "coordinator");
 });
+
+test("session <-> transcript and session <-> session duplicates on the same HTTP surface are refused", async (t) => {
+  const { withAgent } = await import("../lib/event.mjs");
+  const { state } = fixture(t);
+  const attempts = new Map([
+    ["session:a-40:9", {
+      text: "POST /api/views -> {\"views\":1,\"available\":true,\"counted\":true}",
+      evidence: { kind: "session", agent: "a-40", sandbox: "sb-1", shell: { commands: 3, sha256: "a".repeat(64) }, egress: { requests: 4, hosts: ["nearhunt.xyz"], note: "proxy" }, har: null, screenshots: [] },
+      rootCause: null,
+    }],
+    ["coord-views-keys-1", {
+      text: "1. POST /api/views -> 200 {\"views\":1,\"available\":true,\"counted\":true}",
+      evidence: { kind: "transcript", script: "// coord script", transcript: [{ method: "POST", path: "/api/views", status: 200 }] },
+      rootCause: "script:coordviews",
+    }],
+    ["session:a-48:4", {
+      text: "POST /api/views -> {\"views\":2,\"available\":true,\"counted\":true}",
+      evidence: { kind: "session", agent: "a-48", sandbox: "sb-2", shell: { commands: 2, sha256: "b".repeat(64) }, egress: { requests: 2, hosts: ["nearhunt.xyz"], note: "proxy" }, har: null, screenshots: [] },
+      rootCause: null,
+    }],
+    ["lookup-amplification-2", {
+      text: "1. GET /api/projects/deadbeef-0000-4000-8000-000000000001 -> 404",
+      evidence: { kind: "transcript", script: "// lookup script", transcript: [{ method: "GET", path: "/api/projects/deadbeef-0000-4000-8000-000000000001", status: 200 }] },
+      rootCause: "script:lookup",
+    }],
+  ]);
+  const mapLookup = (poc) => attempts.get(poc) ?? null;
+
+  // Free-roam child a-40 submits via submit_session_candidate (evidence.kind === "session").
+  const first = await withAgent("a-40", () => checkCandidate({
+    pack: "web", state, lookup: mapLookup,
+    args: {
+      poc: "session:a-40:9",
+      title: "Unauthenticated POST /api/views writes attacker-chosen counters into production Redis (view inflation + unbounded key growth)",
+      severity: "low",
+      explanation: "Anonymous POST /api/views writes Redis counters.\nFix: validate paths and check origin.",
+      evidence_lines: ["POST /api/views -> {\"views\":1,\"available\":true,\"counted\":true}"],
+      report: {
+        reproduction_steps: ["Send POST https://nearhunt.xyz/api/views with a fake /u/ path.", "Read back the new counter value."],
+        attacker_capability: "Any unauthenticated client can inflate view counters and create arbitrary persistent Redis keys.",
+        observed_result: "POST /api/views returned 200 counted:true and persisted a new key.",
+        harm: "Forged popularity counters and unbounded Redis key growth in the shared store.",
+        limitations: "Rate-limited globally to 240 requests per minute.",
+      },
+    },
+  }));
+  assert.ok(first.finding);
+
+  // Coordinator re-filing via submit_candidate (transcript) is caught and refused.
+  const dupCoord = await checkCandidate({
+    pack: "web", state, lookup: mapLookup,
+    args: {
+      poc: "coord-views-keys-1",
+      title: "Unauthenticated `POST /api/views` creates unbounded persistent Redis counters for any made-up `/u/` path",
+      severity: "low",
+      explanation: "Anonymous POST /api/views writes unbounded keys.\nFix: validate /u/ accounts.",
+      evidence_lines: ["1. POST /api/views -> 200 {\"views\":1,\"available\":true,\"counted\":true}"],
+      report: {
+        reproduction_steps: ["Send POST /api/views with an invented /u/ path.", "Observe counted:true and persisted Redis key."],
+        attacker_capability: "Any unauthenticated caller can create unbounded persistent Redis counters for nonexistent /u/ paths.",
+        observed_result: "POST /api/views returned counted:true for a made-up account.",
+        harm: "Unbounded Redis key creation and forged view counters in the shared store.",
+        limitations: "Bounded by rate limits.",
+      },
+    },
+  });
+  assert.equal(dupCoord.reason, "duplicate-finding");
+  assert.match(dupCoord.refused, /session:a-40:9/);
+  assert.match(dupCoord.refused, /by a-40/);
+  assert.match(dupCoord.refused, /POST \/api\/views/);
+
+  // Another free-roam child re-filing the same bug via session evidence is also refused.
+  const dupSibling = await withAgent("a-48", () => checkCandidate({
+    pack: "web", state, lookup: mapLookup,
+    args: {
+      poc: "session:a-48:4",
+      title: "Unauthenticated POST /api/views allows arbitrary Redis counter inflation",
+      severity: "low",
+      explanation: "POST /api/views writes counters without auth.\nFix: validate paths.",
+      evidence_lines: ["POST /api/views -> {\"views\":2,\"available\":true,\"counted\":true}"],
+      report: {
+        reproduction_steps: ["Run curl POST https://nearhunt.xyz/api/views with a fake path.", "Confirm counter increments."],
+        attacker_capability: "Any anonymous client can inflate counters and write Redis keys.",
+        observed_result: "POST /api/views returned counted:true for the fake account.",
+        harm: "Forged view counters and persistent Redis key growth.",
+        limitations: "Rate-limited globally to 240 requests per minute.",
+      },
+    },
+  }));
+  assert.equal(dupSibling.reason, "duplicate-finding");
+  assert.match(dupSibling.refused, /session:a-40:9/);
+
+  // A distinct bug on a different endpoint passes cleanly.
+  const distinct = await checkCandidate({
+    pack: "web", state, lookup: mapLookup,
+    args: {
+      poc: "lookup-amplification-2",
+      title: "Every unknown project id costs one uncached upstream indexer lookup (unauthenticated 1:1 amplification)",
+      severity: "low",
+      explanation: "Missing negative cache on project lookups.\nFix: cache 404 misses briefly.",
+      evidence_lines: ["1. GET /api/projects/deadbeef-0000-4000-8000-000000000001 -> 404"],
+      report: {
+        reproduction_steps: ["Request random UUIDs at GET /api/projects/:id.", "Measure uncached latency against upstream KV."],
+        attacker_capability: "Any unauthenticated client can trigger an uncached FastData indexer lookup per random UUID.",
+        observed_result: "Each unknown UUID incurred full upstream lookup latency.",
+        harm: "Upstream indexer load amplification on random 404 probes.",
+        limitations: "Load amplification only; no data corruption.",
+      },
+    },
+  });
+  assert.ok(distinct.finding);
+});
