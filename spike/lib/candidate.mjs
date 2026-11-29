@@ -266,7 +266,9 @@ export function makeCandidate({ n, pack, title, severity, poc, evidence, explana
 export function makeAgentFinding(value) {
   const report = agentReport(scrubValue(value?.report));
   if (!report) return null;
+  const submittedBy = typeof value?.submittedBy === "string" && value.submittedBy.trim() ? value.submittedBy.trim() : null;
   return { ...makeCandidate({ ...value, origin: "agent" }), report,
+    ...(submittedBy ? { submittedBy } : {}),
     kind: "agent-finding", candidate: false, verification: "agent", proven: false, provedBy: null };
 }
 
@@ -500,6 +502,118 @@ export const priorCandidate = ({ n, title, severity, poc, rootCause, evidenceHas
 const squash = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
 const text = (value, isError = false) => ({ output: [{ type: "text", text: value }], ...(isError ? { isError: true } : {}) });
 
+const STOPWORDS = new Set([
+  "the", "and", "for", "with", "that", "this", "from", "into", "onto", "over", "under", "not", "can", "are", "was",
+  "were", "has", "have", "had", "any", "all", "one", "two", "its", "per", "via", "without", "allow", "allows", "let",
+  "lets", "make", "makes", "http", "https", "post", "get", "put", "patch", "delete", "site", "app", "page", "endpoint",
+  "route", "request", "requests", "call", "calls", "caller", "callers", "client", "clients", "response", "data",
+  "value", "values", "actual", "potential", "measured", "observed", "harm", "attacker", "user", "users", "anyone",
+]);
+const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+const UUID_SEG = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const HEX_ID_SEG = /^[0-9a-f]{16,}$/i;
+const NUM_SEG = /^\d+$/;
+
+function normalizeHttpPath(raw) {
+  const clean = String(raw ?? "").split(/[?#]/, 1)[0].replace(/\/+$/, "") || "/";
+  const parts = clean.split("/").filter(Boolean);
+  const pathWords = new Set();
+  const norm = parts.map((seg) => {
+    if (UUID_SEG.test(seg) || HEX_ID_SEG.test(seg) || NUM_SEG.test(seg)) return ":id";
+    const low = seg.toLowerCase();
+    for (const w of low.split(/[^a-z0-9]+/)) if (w.length >= 3) pathWords.add(w);
+    return low;
+  });
+  return { path: "/" + norm.join("/"), pathWords };
+}
+
+function headerValue(headers, name) {
+  if (!headers || typeof headers !== "object") return null;
+  const want = name.toLowerCase();
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === want && typeof v === "string" && v.trim()) return v.trim();
+  }
+  return null;
+}
+
+function httpTargets(evidence) {
+  const actions = new Set();
+  const mutating = new Set();
+  const reads = new Set();
+  const pathWords = new Set();
+  if (evidence?.kind !== "transcript" || !Array.isArray(evidence.transcript)) return { actions, targets: new Set(), pathWords };
+  for (const entry of evidence.transcript) {
+    const method = String(entry?.method ?? "").toUpperCase();
+    if (!method || method === "OPTIONS") continue;
+    const status = Number(entry?.status ?? 0);
+    const { path, pathWords: segs } = normalizeHttpPath(entry?.path);
+    for (const w of segs) pathWords.add(w);
+    const actionId = headerValue(entry?.reqHeaders, "next-action");
+    if (actionId && status !== 404 && status !== 409) actions.add(`action:${actionId}`);
+    const key = `${method} ${path}`;
+    if (MUTATING_METHODS.has(method)) mutating.add(key);
+    else if (status !== 404) reads.add(key);
+  }
+  return { actions, targets: mutating.size ? mutating : reads, pathWords };
+}
+
+function stemWord(w) {
+  if (w.length <= 4) return w;
+  if (w.endsWith("ies") && w.length > 5) return w.slice(0, -3) + "y";
+  if (w.endsWith("ing") && w.length > 6) return w.slice(0, -3);
+  if (w.endsWith("ers") && w.length > 6) return w.slice(0, -3);
+  if (w.endsWith("er") && w.length > 5) return w.slice(0, -2);
+  if (w.endsWith("ed") && w.length > 5) return w.slice(0, -2);
+  if (w.endsWith("es") && w.length > 5) return w.slice(0, -2);
+  if (w.endsWith("s") && !w.endsWith("ss") && w.length > 4) return w.slice(0, -1);
+  return w;
+}
+
+function findingTokens(title, report, excludeWords) {
+  const raw = [title, report?.attacker_capability, report?.harm].filter(Boolean).join(" ").toLowerCase();
+  const out = new Set();
+  for (const m of raw.matchAll(/[a-z0-9]{3,}/g)) {
+    const word = m[0];
+    if (STOPWORDS.has(word) || excludeWords.has(word)) continue;
+    const stem = stemWord(word);
+    if (STOPWORDS.has(stem) || excludeWords.has(stem)) continue;
+    out.add(stem);
+  }
+  return out;
+}
+
+function overlapStats(a, b) {
+  const denom = Math.min(a.size, b.size);
+  if (!denom) return { shared: 0, ratio: 0 };
+  let shared = 0;
+  for (const w of a) if (b.has(w)) shared += 1;
+  return { shared, ratio: shared / denom };
+}
+
+// Detect when a second agent (or coordinator) re-submits an agent-evidenced
+// finding for the same HTTP surface and root cause using a different script.
+export function duplicateAgentFinding({ pack, title, report, evidence, existing }) {
+  const cur = httpTargets(evidence);
+  if (!cur.actions.size && !cur.targets.size) return null;
+  for (const f of existing ?? []) {
+    if (!samePack(f, { pack })) continue;
+    const prev = httpTargets(f.evidence);
+    const sharedAction = [...cur.actions].find((a) => prev.actions.has(a)) ?? null;
+    const sharedTarget = [...cur.targets].find((t) => prev.targets.has(t)) ?? null;
+    if (!sharedAction && !sharedTarget) continue;
+    const exclude = new Set([...cur.pathWords, ...prev.pathWords]);
+    const titleStats = overlapStats(findingTokens(title, null, exclude), findingTokens(f.title, null, exclude));
+    const fullStats = overlapStats(findingTokens(title, report, exclude), findingTokens(f.title, f.report, exclude));
+    if (sharedAction && (fullStats.shared >= 2 || titleStats.ratio >= 0.2)) {
+      return { existing: f, surface: sharedAction };
+    }
+    if (sharedTarget && ((fullStats.shared >= 3 && fullStats.ratio >= 0.25) || (titleStats.shared >= 2 && titleStats.ratio >= 0.35))) {
+      return { existing: f, surface: sharedTarget };
+    }
+  }
+  return null;
+}
+
 // The checks, in order. Returns { refused } or { candidate }.
 // `packText`: the pack writes the title and write-up from the attempt
 // (attempt.packText), and the agent's prose is never stored.
@@ -564,16 +678,27 @@ export async function checkCandidate({ pack, state, lookup, args, scrub = scrubV
   const n = Math.max(0, ...state.candidates.map((c) => c.n)) + 1;
   // The pack's own scrub first (it knows its secret shapes), then the shared one.
   const line = (t) => scrubText(scrubLine(known(String(t ?? ""))));
+  const cleanTitle = line(own ? own.title : args.title);
+  if (reporting) {
+    const dupFinding = duplicateAgentFinding({ pack, title: cleanTitle, report, evidence: attempt.evidence, existing: state.agentFindings });
+    if (dupFinding) {
+      const ack = typeof args.distinct_from === "string" ? args.distinct_from.trim() : "";
+      if (ack !== dupFinding.existing.poc) {
+        const who = dupFinding.existing.submittedBy ? ` by ${dupFinding.existing.submittedBy}` : "";
+        return refuse("duplicate-finding", `Likely duplicate of agent-evidenced finding #${dupFinding.existing.n} ("${dupFinding.existing.title}", poc: "${dupFinding.existing.poc}"${who}) targeting the same surface (${dupFinding.surface}). Do not re-submit a vulnerability already recorded in this run. If this is a genuinely distinct vulnerability class on the same endpoint, call submit_candidate again with distinct_from: "${dupFinding.existing.poc}" and explain how the root cause differs.`);
+      }
+    }
+  }
   const candidate = makeCandidate({
     n, pack, poc: recordPoc, severity, rootCause, evidenceHash,
-    title: line(own ? own.title : args.title),
+    title: cleanTitle,
     explanation: line(explanation),
     // Scrubbed as one text, so a seed split over several cites is caught too.
     cites: line(cites.join("\n")).split("\n"),
     evidence: scrubValue(scrub(known(attempt.evidence))),
   });
   if (reporting) {
-    const finding = makeAgentFinding({ ...candidate, n: state.agentFindings.length + 1, report: scrubValue(scrub(known(report))) });
+    const finding = makeAgentFinding({ ...candidate, n: state.agentFindings.length + 1, submittedBy: currentAgent() ?? "coordinator", report: scrubValue(scrub(known(report))) });
     if (!finding) return refuse("bad-report", "The report could not be retained after redaction. Rephrase it without secrets.");
     state.agentFindings.push(finding);
     event("agent-finding-submitted", { finding });
@@ -593,7 +718,7 @@ export async function checkCandidate({ pack, state, lookup, args, scrub = scrubV
 // contract or lead id) and how to describe it to the agent. `name` and
 // `description` are for a second candidate tool beside a pack's own (the
 // free-roam session tool); the packs pass neither.
-const DESCRIPTION = "Record evidence for an investigation candidate (uncapped). To report a demonstrated vulnerability outside the deterministic checks, include report with reproduction steps, captured attacker capability, observed result, harm, and limitations. This creates an agent-evidenced finding, unverified by the framework (at most three per run). An open endpoint or existing spam alone is not a vulnerability. Oracle-proven attempts must use submit_finding.";
+const DESCRIPTION = `Record evidence for an investigation candidate (uncapped). To report a demonstrated vulnerability outside the deterministic checks, include report with reproduction steps, captured attacker capability, observed result, harm, and limitations. This creates an agent-evidenced finding, unverified by the framework (at most ${AGENT_FINDING_CAP} per run). Do not re-submit a vulnerability already recorded in this run. An open endpoint or existing spam alone is not a vulnerability. Oracle-proven attempts must use submit_finding.`;
 export function candidateTool({ pack, state, lookup, poc, scrub, scrubLine, packText = false, name = "submit_candidate", description = DESCRIPTION }) {
   const prose = packText ? {} : {
     title: str({ description: "short title" }),
@@ -605,6 +730,7 @@ export function candidateTool({ pack, state, lookup, poc, scrub, scrubLine, pack
     parameters: obj({
       ...prose,
       candidate_poc: opt(str({ description: "Optional investigation candidate poc to promote after a successful test. The report still requires the current captured attempt in poc." })),
+      distinct_from: opt(str({ description: "Only if a prior call warned of a duplicate on the same endpoint for a genuinely different vulnerability class: pass that existing finding's poc to confirm you reviewed it." })),
       report: opt(obj({ reproduction_steps: arr(str()), ...Object.fromEntries(REPORT_FIELDS.map((key) => [key, str()])) }, { description: "Only include this to report a demonstrated vulnerability. State what you actually reproduced, the attacker capability gained, actual versus potential harm, and limitations. Do not use it for suspicions, spam observations, versions or missing checks." })),
       severity: str({ description: "critical | high | medium | low | informational" }),
       poc: str({ description: poc }),

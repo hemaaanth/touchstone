@@ -584,7 +584,11 @@ function kickoff(ws, env = {}) {
 function nudge(state) {
   if (state.found.length === 0) return null;
   const list = state.found.map((f) => `- #${f.n} ${f.title} (${f.severity})`).join("\n");
-  return `You have recorded ${state.found.length} finding${state.found.length === 1 ? "" : "s"} so far:\n${list}\n\nThe audit is not done yet. Go back to your suspect list. Try every suspect root cause you have not proven or ruled out, worst first. ${leftText(MAX_SCRIPT_RUNS, state.poc, "run_request_script")} Submit a finding only for a NEW root cause. If no such suspects are left, write the coverage summary now: one line per suspect, marked "proven", "not exploitable", or "not tried".`;
+  const agentFiled = state.agentFindings ?? [];
+  const agentNote = agentFiled.length
+    ? `Already recorded agent-evidenced findings (unverified by the framework — do NOT re-submit these):\n${agentFiled.map((f) => `- #${f.n} ${f.title} (${f.severity}, poc: ${f.poc}${f.submittedBy ? `, by ${f.submittedBy}` : ""})`).join("\n")}\n\n`
+    : "";
+  return `You have recorded ${state.found.length} finding${state.found.length === 1 ? "" : "s"} so far:\n${list}\n\n${agentNote}The audit is not done yet. Go back to your suspect list. Try every suspect root cause you have not proven or ruled out, worst first. ${leftText(MAX_SCRIPT_RUNS, state.poc, "run_request_script")} Submit a finding only for a NEW root cause. If no such suspects are left, write the coverage summary now: one line per suspect, marked "proven", "not exploitable", or "not tried".`;
 }
 
 function tools(ws, state) {

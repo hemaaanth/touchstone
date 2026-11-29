@@ -29,8 +29,8 @@ Give each child one clear angle. Children share the pack tools, workspace, PoC l
 When source is available, have children use the symbol index (search_and_read_symbols, read_symbol with neighbors) and read tools to trace cross-file invariants — auth/session/OAuth state, storage key normalization, shared quotas or caches, stale claims/grants, and third-party script trust — rather than stopping at surface probes.
 Use spawn_agent with a unique name, task, and area. Do not repeat a child's work.
 The cap counts all child identities over the run's lifetime, across loadouts, including completed and failed children. It is a ceiling, not a target or a larger budget. Message an existing child to resume it without a new slot.
-Use bulletin_read to see the roster and shared Bulletin before assigning work and when leads change. Use message_agent with a name or id to give direction or contact a sibling.
-Children report their final answers to you. Use bulletin_post for useful notes, ruled-out checks, and leads — never file ruled-out checks or confirmed defenses with record_candidate. Bulletin reads pull shared notes; posts are not automatically broadcast. A post or message is not proof or authorization.
+Use bulletin_read to see the roster, shared Bulletin, and recorded_findings before assigning work or submitting findings. Use message_agent with a name or id to give direction or contact a sibling.
+Children report their final answers to you. Never re-submit a finding or agent-evidenced finding that a child already recorded in this run. Use bulletin_post for useful notes, ruled-out checks, and leads — never file ruled-out checks or confirmed defenses with record_candidate. Bulletin reads pull shared notes; posts are not automatically broadcast. A post or message is not proof or authorization.
 If the operator says "retry <name>", use message_agent to ask that child to retry its task.
 If the operator says "reassign <name>'s task", read the roster and give that task to another child by message_agent or spawn_agent.
 A failed child is not a failed audit. Cover its angle another way if the budget allows.`;
@@ -81,7 +81,7 @@ export const fleetPlan = (survey) => `The operator chose a fleet run. Plan first
 //   - Shared tools are installed unchanged, outside packQueue and the roam guard.
 //   - Each roam tool also checks the board on every call (`roam` below). That
 //     stops the coordinator, which has no tool removal.
-export function createFleet({ system, costOf, max = process.env.FLEET_MAX ?? 50, required = process.env.FLEET === "1", survey = 6, brief = "", briefChange = () => "", changed = "", roamTools = [], packTools = [], sharedTools = [] } = {}) {
+export function createFleet({ system, costOf, max = process.env.FLEET_MAX ?? 50, required = process.env.FLEET === "1", survey = 6, brief = "", briefChange = () => "", changed = "", roamTools = [], packTools = [], sharedTools = [], recorded = null } = {}) {
   const freeRoam = process.env.FREE_ROAM === "1";
   let runOptions;
   try {
@@ -117,6 +117,16 @@ export function createFleet({ system, costOf, max = process.env.FLEET_MAX ?? 50,
   let split = false;
   const watches = new Map();
   const sessions = new Map();
+  const recordedList = () => {
+    const rec = typeof recorded === "function" ? recorded() : null;
+    if (!rec) return [];
+    const fmt = (kind) => (f) => ({
+      kind, n: f.n, severity: f.severity, poc: f.poc, title: f.title,
+      ...(f.pack ? { pack: f.pack } : {}),
+      ...(f.submittedBy ? { by: f.submittedBy } : {}),
+    });
+    return [...(rec.findings ?? []).map(fmt("finding")), ...(rec.agentFindings ?? []).map(fmt("agent-finding"))];
+  };
 
   async function observe(agent, ctx) {
     if (watches.has(agent.id)) return watches.get(agent.id);
@@ -200,7 +210,9 @@ export function createFleet({ system, costOf, max = process.env.FLEET_MAX ?? 50,
           // A message steered into a busy child shares that turn. Its reporter
           // gets an empty answer; the reporter that owns the turn reports it.
           if (status !== "failed" && !textOf(final).trim()) return { status: "running", checkpoint: { phase: "report" } };
-          const report = status === "failed" ? `${agent.name} failed: ${error}` : `${agent.name} completed: ${textOf(final)}`;
+          const mine = recordedList().filter((f) => f.by === agent.id);
+          const filed = mine.length ? `\n[Already recorded in this run by ${agent.id}: ${mine.map((f) => `${f.kind} #${f.n} "${f.title}" (poc: ${f.poc})`).join("; ")}. Do not re-submit these.]` : "";
+          const report = status === "failed" ? `${agent.name} failed: ${error}${filed}` : `${agent.name} completed: ${textOf(final)}${filed}`;
           return { status: "running", checkpoint: { phase: "report", report, status, ...(error ? { error } : {}) } };
         }, ctx);
         // The checkpoint is read in the next phase. A duplicate steer has no new report.
@@ -358,11 +370,16 @@ export function createFleet({ system, costOf, max = process.env.FLEET_MAX ?? 50,
   });
 
   const read = defineTool({
-    name: "bulletin_read", description: "Read the shared Bulletin and roster, including each child's task and status.",
+    name: "bulletin_read", description: "Read the shared Bulletin, roster (each child's task and status), and any findings already recorded in this run.",
     parameters: obj({}), replay: "safe",
     execute: async (_args, api, ctx) => {
       const board = await api.snapshot(Fleet, ROOT_CONVERSATION_ID, ctx) ?? empty();
-      return reply({ agents: board.agents.map(({ id, name, title, area, status, loadout, options = [] }) => ({ id, name, task: title, area, status, loadout, options })), bulletin: board.bulletin });
+      const recordedFindings = recordedList();
+      return reply({
+        agents: board.agents.map(({ id, name, title, area, status, loadout, options = [] }) => ({ id, name, task: title, area, status, loadout, options })),
+        bulletin: board.bulletin,
+        ...(recordedFindings.length ? { recorded_findings: recordedFindings } : {}),
+      });
     },
   });
 

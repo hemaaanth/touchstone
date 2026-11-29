@@ -617,3 +617,19 @@ test("capture_traffic records a two-session flow, matches BOLA and backs a findi
     cleanupWorkspace(ws);
   }
 });
+
+test("web.nudge lists already-recorded agent-evidenced findings and warns not to re-submit them", () => {
+  const prompt = web.nudge({
+    poc: 4,
+    found: [],
+    continues: 0,
+    agentFindings: [
+      { n: 1, title: "POST /api/views forgery", severity: "medium", poc: "vc-views-cors", submittedBy: "a-75" },
+      { n: 2, title: "Unauthenticated cache flush", severity: "low", poc: "vc-action-invoke", submittedBy: "a-75" },
+    ],
+  });
+  assert.match(prompt, /Already recorded agent-evidenced findings/);
+  assert.match(prompt, /vc-views-cors/);
+  assert.match(prompt, /by a-75/);
+  assert.match(prompt, /do NOT re-submit/i);
+});

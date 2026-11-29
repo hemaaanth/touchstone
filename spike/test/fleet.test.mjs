@@ -364,4 +364,56 @@ test("the engine gives the fleet the worker's brief, the change text and the cha
   const src = readFileSync(new URL("../agent-run.mjs", import.meta.url), "utf8");
   assert.match(src, /import \{[^}]*\bbriefChange\b[^}]*\} from "\.\/lib\/targets\.mjs"/);
   assert.match(src, /createFleet\(\{ system, costOf, brief: process\.env\.SCOPE_BRIEF \?\? "", briefChange, changed: process\.env\.BRIEF_CHANGE \?\? ""[ ,]/);
+  assert.match(src, /recorded:\s*\(\)\s*=>\s*\(\{\s*findings:\s*state\.found,\s*agentFindings:\s*state\.agentFindings\s*\}\)/);
+});
+
+test("bulletin_read and child completion reports expose findings recorded by children", { timeout: 20000 }, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "fleet-recorded-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { openNodeSqliteStorage } = await import("@earendil-works/pi-durable/storage/sqlite/node");
+  const db = join(dir, "session.sqlite");
+  const recordedState = { findings: [], agentFindings: [] };
+  const reportsSeen = [];
+  let boardJson = null;
+  const faux = fauxProvider({ tokensPerSecond: 100000 });
+  faux.setResponses(Array.from({ length: 30 }, () => (request) => {
+    const { last, system } = requestInfo(request);
+    if (system.includes("trusted child Alpha")) {
+      const m = system.match(/trusted child Alpha \((a-\d+)\)/);
+      if (!recordedState.agentFindings.length) {
+        recordedState.agentFindings.push({ n: 1, severity: "medium", poc: "vc-views-cors", title: "POST /api/views forgery", pack: "web", submittedBy: m[1] });
+      }
+      return answer("Found view forgery.");
+    }
+    if (last.role === "toolResult" && last.toolName === "bulletin_read") {
+      boardJson = JSON.parse(text(last));
+      return answer("Reviewed board.");
+    }
+    if (last.role === "user" && text(last).startsWith("[Fleet report")) {
+      reportsSeen.push(text(last));
+      return result([call("bulletin_read", {})]);
+    }
+    if (last.role === "user") return result([call("spawn_agent", { name: "Alpha", task: "Check views", area: "views" })]);
+    return answer("Done.");
+  }));
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const fleet = createFleet({ system: "Audit only.", costOf: () => 0, recorded: () => recordedState });
+  const registry = createRegistry();
+  registry.install(fleet.extension);
+  const harness = await Harness.open(await openNodeSqliteStorage(db), { models, registry, settings: { retry: { maxRetries: 0 } } }, ctx);
+  try {
+    const root = await harness.root(ctx, { agent: { model: { provider: "faux", modelId: "faux-1" }, instructions: COORDINATOR_INSTRUCTIONS } });
+    await fleet.attach(harness, ctx);
+    await (await root.submit({ type: "input", content: "Start audit" }, ctx)).wait(ctx);
+    await fleet.drain(ctx, { enforce: false });
+    assert.equal(reportsSeen.length, 1);
+    assert.match(reportsSeen[0], /Already recorded in this run by a-\d+: agent-finding #1 "POST \/api\/views forgery" \(poc: vc-views-cors\)\. Do not re-submit these\./);
+    assert.ok(boardJson?.recorded_findings?.length === 1);
+    assert.equal(boardJson.recorded_findings[0].poc, "vc-views-cors");
+    assert.equal(boardJson.recorded_findings[0].kind, "agent-finding");
+  } finally {
+    await fleet.close();
+    await harness.close(ctx);
+  }
 });

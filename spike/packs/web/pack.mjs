@@ -694,18 +694,22 @@ export function nudge(state) {
   const left = Number.isFinite(MAX_SCRIPT_RUNS) ? MAX_SCRIPT_RUNS - (state.poc ?? 0) : Infinity;
   if (left <= 0) return null;
   const open = (state.coverage ?? []).filter((c) => UNEXAMINED.has(String(c.status ?? "").toLowerCase()));
+  const agentFiled = state.agentFindings ?? [];
+  const agentNote = agentFiled.length
+    ? `Already recorded agent-evidenced findings (unverified by the framework — do NOT re-submit these):\n${agentFiled.map((f) => `- #${f.n} ${f.title} (${f.severity}, poc: ${f.poc}${f.submittedBy ? `, by ${f.submittedBy}` : ""})`).join("\n")}\n\n`
+    : "";
   // No coverage list yet: keep going if there is budget, because the first pass
   // is a survey, not a verdict.
   if (state.found.length === 0 && !open.length && !state.continues) {
-    return `Nothing proven yet. This was a survey pass. Now work it: pick the three most promising entry points you found, ${leftText(MAX_SCRIPT_RUNS, state.poc, "run_request_script")} and take each one to a verdict — proven or ruled out with the evidence. Use capture_browser where the page renders, run_request_script where it does not. Do not re-list the surface; test it.`;
+    return `${agentNote}Nothing proven yet. This was a survey pass. Now work it: pick the three most promising entry points you have NOT already recorded above, ${leftText(MAX_SCRIPT_RUNS, state.poc, "run_request_script")} and take each one to a verdict — proven or ruled out with the evidence. Use capture_browser where the page renders, run_request_script where it does not. Submit only for a NEW root cause; do not re-list the surface, test it.`;
   }
   if (!open.length && state.found.length) {
     const list = state.found.map((f) => `- #${f.n} ${f.title} (${f.severity})`).join("\n");
-    return `You have recorded ${state.found.length} finding${state.found.length === 1 ? "" : "s"} so far:\n${list}\n\nThe audit is not done yet. Go back to your suspect list. Try every suspect root cause you have not proven or ruled out, worst first. ${leftText(MAX_SCRIPT_RUNS, state.poc, "run_request_script")} Submit a finding only for a NEW root cause. If no such suspects are left, write the coverage summary now: one line per suspect, marked "proven", "not exploitable", or "not tried".`;
+    return `You have recorded ${state.found.length} finding${state.found.length === 1 ? "" : "s"} so far:\n${list}\n\n${agentNote}The audit is not done yet. Go back to your suspect list. Try every suspect root cause you have not proven or ruled out, worst first. ${leftText(MAX_SCRIPT_RUNS, state.poc, "run_request_script")} Submit a finding only for a NEW root cause. If no such suspects are left, write the coverage summary now: one line per suspect, marked "proven", "not exploitable", or "not tried".`;
   }
   if (!open.length) return null;
   const worst = open.slice(0, 5).map((c) => `- ${c.title ?? c.where} (${c.check ?? c.status})`).join("\n");
-  return `Still untried:\n${worst}\n\n${leftText(MAX_SCRIPT_RUNS, state.poc, "run_request_script")} Take the next one to a verdict. Submit a finding only for a NEW root cause; rule out the rest with evidence.`;
+  return `${agentNote}Still untried:\n${worst}\n\n${leftText(MAX_SCRIPT_RUNS, state.poc, "run_request_script")} Take the next one to a verdict. Submit a finding only for a NEW root cause; rule out the rest with evidence.`;
 }
 
 function tools(ws, state) {

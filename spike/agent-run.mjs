@@ -210,7 +210,7 @@ async function openHarness(db, ws, state) {
   const tools = [...packTools, ...readers, ...(navy ? sourceNavTools(ws) : [])];
   // The same pack tools go to confined children (they keep what they already have)
   // and to machine children, so a roaming run loses no capability.
-  fleet = createFleet({ system, costOf, brief: process.env.SCOPE_BRIEF ?? "", briefChange, changed: process.env.BRIEF_CHANGE ?? "", roamTools: offered, packTools: tools, sharedTools });
+  fleet = createFleet({ system, costOf, brief: process.env.SCOPE_BRIEF ?? "", briefChange, changed: process.env.BRIEF_CHANGE ?? "", roamTools: offered, packTools: tools, sharedTools, recorded: () => ({ findings: state.found, agentFindings: state.agentFindings }) });
   // A tool registered with no parameters crashes prompt planning deep in the
   // framework with a bare `"undefined" is not valid JSON`. Name it here instead.
   for (const t of [...tools, ...offered, ...sharedTools]) {
