@@ -664,7 +664,13 @@ export async function checkCandidate({ pack, state, lookup, args, scrub = scrubV
     const finding = [...state.found, ...state.agentFindings].find((f) => f.poc === p);
     if (finding) return refuse("duplicate", `"${p}" is already recorded as finding #${finding.n} ("${finding.title}"). A candidate cannot repeat a finding.`);
     const twin = state.candidates.find((c) => c.poc === p);
-    if (twin && !reporting) return refuse("duplicate", `"${p}" is already recorded as candidate #${twin.n} ("${twin.title}").`);
+    if (twin && !reporting) {
+      state.dupRejects ??= new Map();
+      const count = (state.dupRejects.get(p) ?? 0) + 1;
+      state.dupRejects.set(p, count);
+      const stop = count >= 3 ? ` Repeated ${count} times without \`report\` — stop retrying this call and move on to another lead or finish your summary.` : " Do not repeat this call without `report`.";
+      return refuse("duplicate", `"${p}" is already recorded as candidate #${twin.n} ("${twin.title}"). Your call omitted \`report\` — to promote it to an agent-evidenced finding, include \`report\` with { reproduction_steps, attacker_capability, observed_result, harm, limitations }.${stop}`);
+    }
     return null;
   };
   const dup = samePoc(poc);

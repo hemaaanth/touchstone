@@ -386,3 +386,17 @@ test("session <-> transcript and session <-> session duplicates on the same HTTP
   });
   assert.ok(distinct.finding);
 });
+
+test("re-submitting a recorded candidate without report explains how to promote it and warns after repeated loops", async (t) => {
+  const { state } = fixture(t);
+  const first = await checkCandidate({ pack: "web", state, lookup, args: args("p1") });
+  assert.ok(first.candidate);
+  const dup1 = await checkCandidate({ pack: "web", state, lookup, args: args("p1") });
+  assert.equal(dup1.reason, "duplicate");
+  assert.match(dup1.refused, /omitted `report`/);
+  assert.match(dup1.refused, /reproduction_steps/);
+  await checkCandidate({ pack: "web", state, lookup, args: args("p1") });
+  const dup3 = await checkCandidate({ pack: "web", state, lookup, args: args("p1") });
+  assert.equal(dup3.reason, "duplicate");
+  assert.match(dup3.refused, /Repeated 3 times without `report`/);
+});
