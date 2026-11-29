@@ -528,7 +528,14 @@ function RunInfo({
     [
       "Model",
       state.provider || model ? (
-        <ModelLine key="model" provider={state.provider?.id ?? null} id={state.provider?.model ?? model} agents={mode === "fleet" ? state.agents.length : null} />
+        <ModelLine
+          key="model"
+          provider={state.provider?.id ?? null}
+          id={state.provider?.model ?? model}
+          workerProvider={state.provider?.workerProvider ?? null}
+          workerId={state.provider?.workerModel ?? null}
+          agents={mode === "fleet" ? state.agents.length : null}
+        />
       ) : null,
     ],
     ["Provenance", state.attestation ? <AttestationBadge key="attest" receipt={state.attestation} /> : null],
@@ -576,21 +583,51 @@ function ScopeBrief({ text }: { text: string }) {
 // The model as one line: the provider's mark, then the model id, cut in the
 // middle with the whole id in a tooltip. A fleet's children run on the
 // coordinator's model, so the line says who uses it.
-function ModelLine({ provider, id, agents }: { provider: string | null; id: string; agents: number | null }) {
+function ModelLine({
+  provider,
+  id,
+  workerProvider = null,
+  workerId = null,
+  agents,
+}: {
+  provider: string | null
+  id: string
+  workerProvider?: string | null
+  workerId?: string | null
+  agents: number | null
+}) {
   return (
-    <span className="flex min-w-0 flex-col gap-0.5">
-      <span className="flex min-w-0 items-center gap-1.5">
-        {provider ? (
-          <>
-            <ProviderLogo id={provider} label={provider} className="size-4 rounded-[4px] [&>span]:size-2.5" />
-            <span className="sr-only">{provider}: </span>
-          </>
+    <span className="flex min-w-0 flex-col gap-1">
+      <span className="flex min-w-0 flex-col gap-0.5">
+        <span className="flex min-w-0 items-center gap-1.5">
+          {provider ? (
+            <>
+              <ProviderLogo id={provider} label={provider} className="size-4 rounded-[4px] [&>span]:size-2.5" />
+              <span className="sr-only">{provider}: </span>
+            </>
+          ) : null}
+          <TruncatedText text={id} middle tail={12} mono />
+        </span>
+        {agents != null ? (
+          <span className="text-muted-foreground">
+            {workerId ? "Coordinator" : agents ? `Coordinator and ${agents === 1 ? "its agent" : `all ${agents} agents`}` : "Coordinator"}
+          </span>
         ) : null}
-        <TruncatedText text={id} middle tail={12} mono />
       </span>
-      {agents != null ? (
-        <span className="text-muted-foreground">
-          {agents ? `Coordinator and ${agents === 1 ? "its agent" : `all ${agents} agents`}` : "Coordinator"}
+      {workerId ? (
+        <span className="flex min-w-0 flex-col gap-0.5">
+          <span className="flex min-w-0 items-center gap-1.5">
+            {workerProvider ? (
+              <>
+                <ProviderLogo id={workerProvider} label={workerProvider} className="size-4 rounded-[4px] [&>span]:size-2.5" />
+                <span className="sr-only">{workerProvider}: </span>
+              </>
+            ) : null}
+            <TruncatedText text={workerId} middle tail={12} mono />
+          </span>
+          <span className="text-muted-foreground">
+            {agents ? (agents === 1 ? "Child agent" : `All ${agents} child agents`) : "Child agents"}
+          </span>
         </span>
       ) : null}
     </span>

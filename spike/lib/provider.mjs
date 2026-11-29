@@ -6,7 +6,7 @@ import { createAssistantMessageEventStream, createModels, createProvider } from 
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { estimateContextTokens, estimateTextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { isRetryableAssistantError } from "@earendil-works/pi-ai/utils/retry";
-import { activeProvider, providerKey } from "./providers.mjs";
+import { activeProvider, allProviders, providerKey } from "./providers.mjs";
 import { charge, guard, runSpend } from "./inference.mjs";
 import { event, withAgent } from "./event.mjs";
 import { onCut, waitIfPaused } from "./pause.mjs";
@@ -48,7 +48,7 @@ export function budgetedApi(api, agentForSession = () => undefined) {
             const message = e.type === "done" ? e.message : e.error;
             const usage = e.type === "error" ? billedUsage(context, message, started) : message.usage;
             if (usage) {
-              charge(model.id, usage);
+              charge(model.id, usage, model.provider);
               event("spend", { ...runSpend(), ...contextUse(model, usage) });
             }
           }
@@ -168,9 +168,8 @@ function settingsKeyAuth(P) {
   };
 }
 
-export function inferenceModels({ agentForSession } = {}) {
-  const P = activeProvider();
-  const list = Object.values(P.models).map((m) => ({
+function providerEntry(P, agentForSession) {
+  const list = Object.values(P.models ?? {}).map((m) => ({
     id: m.id,
     name: m.id,
     api: "openai-completions",
@@ -189,15 +188,29 @@ export function inferenceModels({ agentForSession } = {}) {
     // on gateways that do accept it (NEAR, Boundless).
     compat: { supportsDeveloperRole: false, supportsReasoningEffort: false, thinkingFormat: "openai", supportsStore: false },
   }));
-  const models = createModels();
-  models.setProvider(createProvider({
+  return createProvider({
     id: P.id,
     name: P.label,
     baseUrl: P.baseUrl,
     auth: { apiKey: settingsKeyAuth(P) },
     models: list,
     api: budgetedApi(openAICompletionsApi(), agentForSession),
-  }));
+  });
+}
+
+export function inferenceModels({ agentForSession, extraProviders = [] } = {}) {
+  const P = activeProvider();
+  const models = createModels();
+  const seen = new Set([P.id]);
+  models.setProvider(providerEntry(P, agentForSession));
+  const all = extraProviders.length ? allProviders() : null;
+  for (const id of extraProviders) {
+    if (!id || seen.has(id)) continue;
+    const extra = all?.[id];
+    if (!extra) throw new Error(`Unknown worker provider "${id}".`);
+    seen.add(id);
+    models.setProvider(providerEntry(extra, agentForSession));
+  }
   return models;
 }
 

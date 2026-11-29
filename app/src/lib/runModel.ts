@@ -248,7 +248,7 @@ export interface RunState {
   modules: ModulePlanEntry[] | null
   // The provider and model id the run started with, from the `provider` event.
   // Null on a run that predates the event.
-  provider: { id: string; model: string } | null
+  provider: { id: string; model: string; workerProvider?: string; workerModel?: string } | null
   // The TEE provenance receipt, from the latest `attestation` event: whether a
   // signed NEAR enclave attestation was captured for the models that ran. Null
   // until the run settles (or on a run that predates the event). Drives the
@@ -306,7 +306,7 @@ export function reduceEvents(events: RunEvent[]): RunState {
   let findingId: string | null = null
   let prepass: PrepassView | null = null
   let modules: ModulePlanEntry[] | null = null
-  let provider: { id: string; model: string } | null = null
+  let provider: { id: string; model: string; workerProvider?: string; workerModel?: string } | null = null
   let attestation: AttestationReceipt | null = null
   const cutOff: Record<string, string> = {}
   let stopped = false
@@ -414,7 +414,11 @@ export function reduceEvents(events: RunEvent[]): RunState {
         break
       case "provider":
         // The provider and model the run started with. No step.
-        if (str(e.provider) && str(e.model)) provider = { id: str(e.provider), model: str(e.model) }
+        if (str(e.provider) && str(e.model)) {
+          const wp = str(e.workerProvider)
+          const wm = str(e.workerModel)
+          provider = { id: str(e.provider), model: str(e.model), ...(wm ? { workerProvider: wp || str(e.provider), workerModel: wm } : {}) }
+        }
         break
       case "attestation":
         // The TEE provenance receipt, captured at settle (a cold NEAR run may

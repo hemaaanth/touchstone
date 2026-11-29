@@ -1,6 +1,6 @@
 import { useRef, useState } from "react"
 import { FileCode2, FlaskConical, Folder, FolderGit2, Globe, Loader2, Plus, Upload, X } from "lucide-react"
-import type { ModelChoice, PackChoice, RoamSelection, RunMode, TargetChoice } from "@/lib/types"
+import type { ModelChoice, ModelSelection, PackChoice, RoamSelection, RunMode, TargetChoice } from "@/lib/types"
 import { attachScope, type ScopeMember } from "@/lib/api"
 import { DEFAULT_PACK, isOwnScope, packOf, plural } from "@/lib/catalog"
 import { cn } from "@/lib/utils"
@@ -29,6 +29,7 @@ export function NewRunDialog({
   open,
   onOpenChange,
   models,
+  allModels,
   targets,
   packs,
   busy,
@@ -41,6 +42,7 @@ export function NewRunDialog({
   open: boolean
   onOpenChange: (open: boolean) => void
   models: ModelChoice[]
+  allModels?: ModelChoice[]
   targets: TargetChoice[]
   packs: PackChoice[]
   busy: boolean
@@ -49,10 +51,20 @@ export function NewRunDialog({
   roamReady?: boolean
   onOpenSettings?: () => void
   // One run covers every module in `modules`.
-  onStart: (alias: string, targetId: string | undefined, budgetUsd: number, modules: string[], mode: RunMode, roam: RoamSelection) => void
+  onStart: (alias: string, targetId: string | undefined, budgetUsd: number, modules: string[], mode: RunMode, roam: RoamSelection, split?: ModelSelection) => void
 }) {
   const demo = demoConfig()
-  const alias = models[0]?.alias ?? ""
+  const modelCatalog = (allModels && allModels.length > 0 ? allModels : models).map((m) => ({
+    ...m,
+    key: `${m.provider ?? ""}\u0000${m.alias}`,
+    label: m.providerLabel ? `${m.providerLabel} · ${m.id}` : m.id,
+  }))
+  const defaultKey = modelCatalog[0]?.key ?? ""
+  const [coordKey, setCoordKey] = useState(defaultKey)
+  const [workerKey, setWorkerKey] = useState("same")
+  const coordChoice = modelCatalog.find((m) => m.key === coordKey) ?? modelCatalog[0] ?? null
+  const workerChoice = workerKey === "same" ? null : modelCatalog.find((m) => m.key === workerKey) ?? null
+  const alias = coordChoice?.alias ?? models[0]?.alias ?? ""
   // The modules a scope allows that the server also lists.
   const allowed = (t: TargetChoice) => (t.packs ?? [packOf(t)]).flatMap((id) => packs.find((p) => p.id === id) ?? [])
   const runnable = targets.filter((t) => t.runnable && allowed(t).length > 0 && (!demo || isDemoTarget(t.id)))
@@ -85,7 +97,18 @@ export function NewRunDialog({
       setModulesMissing(true)
       return
     }
-    onStart(alias, scope?.id, demo?.budgetUsd ?? budgetN, demo ? ["contracts"] : modules, mode, { freeRoam: mode === "fleet" && freeRoam, options: [] })
+    const split: ModelSelection | undefined = !demo
+      ? (() => {
+          const out: ModelSelection = {}
+          if (coordChoice?.provider && coordChoice.key !== defaultKey) out.provider = coordChoice.provider
+          if (mode === "fleet" && workerChoice && workerChoice.key !== coordChoice?.key) {
+            if (workerChoice.provider) out.workerProvider = workerChoice.provider
+            out.workerAlias = workerChoice.alias
+          }
+          return Object.keys(out).length ? out : undefined
+        })()
+      : undefined
+    onStart(alias, scope?.id, demo?.budgetUsd ?? budgetN, demo ? ["contracts"] : modules, mode, { freeRoam: mode === "fleet" && freeRoam, options: [] }, split)
   }
 
   const own = (target: TargetChoice) => isOwnScope(target.id) || target.kind === "live"
@@ -244,6 +267,61 @@ export function NewRunDialog({
               </span>
             </label>
           </fieldset>
+
+          {modelCatalog.length > 1 ? (
+            <div className="flex flex-col gap-3">
+              <div className="flex flex-col gap-1.5">
+                <span className={label} id="new-run-model">{mode === "fleet" ? "COORDINATOR MODEL" : "MODEL"}</span>
+                <Select
+                  items={modelCatalog.map((m) => ({ value: m.key, label: m.label }))}
+                  value={coordChoice?.key ?? ""}
+                  onValueChange={(v) => {
+                    if (!v) return
+                    setCoordKey(String(v))
+                  }}
+                >
+                  <SelectTrigger className={field} aria-labelledby="new-run-model">
+                    <SelectValue className="min-w-0 truncate" />
+                  </SelectTrigger>
+                  <SelectContent alignItemWithTrigger={false} className="p-1">
+                    {modelCatalog.map((m) => (
+                      <SelectItem key={m.key} value={m.key} className="text-[13px]">
+                        <span className="min-w-0 flex-1 truncate">{m.label}</span>
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              {mode === "fleet" ? (
+                <div className="flex flex-col gap-1.5">
+                  <span className={label} id="new-run-worker-model">WORKER MODEL</span>
+                  <Select
+                    items={[{ value: "same", label: "Same as coordinator" }, ...modelCatalog.map((m) => ({ value: m.key, label: m.label }))]}
+                    value={workerKey}
+                    onValueChange={(v) => {
+                      if (!v) return
+                      setWorkerKey(String(v))
+                    }}
+                  >
+                    <SelectTrigger className={field} aria-labelledby="new-run-worker-model">
+                      <SelectValue className="min-w-0 truncate" />
+                    </SelectTrigger>
+                    <SelectContent alignItemWithTrigger={false} className="p-1">
+                      <SelectItem value="same" className="text-[13px]">
+                        <span className="min-w-0 flex-1 truncate">Same as coordinator</span>
+                      </SelectItem>
+                      {modelCatalog.map((m) => (
+                        <SelectItem key={m.key} value={m.key} className="text-[13px]">
+                          <span className="min-w-0 flex-1 truncate">{m.label}</span>
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
 
           <label className="flex flex-col gap-1.5">
             <span className={label}>BUDGET</span>

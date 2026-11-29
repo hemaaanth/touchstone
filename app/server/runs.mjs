@@ -103,6 +103,33 @@ export function availableModels() {
     .sort((a, b) => (b.alias === first) - (a.alias === first))
 }
 
+// Ready models across every configured provider (active provider first), so a
+// fleet run can pick same-provider or cross-provider coordinator/worker pairs.
+export function availableProviderModels() {
+  const cfg = readConfig()
+  const active = activeProvider(cfg)
+  const all = allProviders(cfg)
+  const order = [active.id, ...Object.keys(all).filter((id) => id !== active.id)]
+  const out = []
+  for (const id of order) {
+    const p = all[id]
+    if (!p) continue
+    const first = defaultAlias(p, cfg)
+    if (providerSetupError(p, first)) continue
+    const list = Object.entries(p.models ?? {})
+      .map(([alias, m]) => ({
+        alias,
+        id: m.id,
+        provider: p.id,
+        providerLabel: p.label,
+        abliterated: /-abl$|abliterat|uncensor/i.test(`${alias} ${m.id}`),
+      }))
+      .sort((a, b) => (b.alias === first) - (a.alias === first))
+    out.push(...list)
+  }
+  return out
+}
+
 export function spendState() {
   return { ...totalSpendState(), budgetUsd: appRunBudgetUsd() }
 }
@@ -402,7 +429,7 @@ function savePhase(run, phase) {
   run.phase = phase
   if (!run.stateFile) return
   const next = `${run.stateFile}.tmp`
-  writeFileSync(next, JSON.stringify({ demoResources: run.demoResources, ownerHash: run.ownerHash, deadlineAt: run.deadlineAt, requestId: run.requestId, requestHash: run.requestHash, ws: run.ws, target: slimTargetForState(run.target, phase), ...(run.packs ? { packs: run.packs } : {}), grantIds: run.grantIds, phase, mode: modeOf(run) ?? run.mode, ...roamSelectionOf(run), modules: run.modules, budget: run.budget, provider: run.provider, model: run.model, leads: run.leads ?? {}, prepass: run.prepass ?? null, settled: run.settled ?? null }), { mode: 0o600 })
+  writeFileSync(next, JSON.stringify({ demoResources: run.demoResources, ownerHash: run.ownerHash, deadlineAt: run.deadlineAt, requestId: run.requestId, requestHash: run.requestHash, ws: run.ws, target: slimTargetForState(run.target, phase), ...(run.packs ? { packs: run.packs } : {}), grantIds: run.grantIds, phase, mode: modeOf(run) ?? run.mode, ...roamSelectionOf(run), modules: run.modules, budget: run.budget, provider: run.provider, model: run.model, ...(run.workerModel ? { workerProvider: run.workerProvider, workerAlias: run.workerAlias, workerModel: run.workerModel } : {}), leads: run.leads ?? {}, prepass: run.prepass ?? null, settled: run.settled ?? null }), { mode: 0o600 })
   renameSync(next, run.stateFile)
 }
 
@@ -639,11 +666,12 @@ export async function createRun(options) {
   return view(run)
 }
 
-function registerRun({ alias, targetId, modules, budgetUsd, pack, packs, mode = "fleet", freeRoam, options = [], requestId, ownerHash, deadlineAt } = {}) {
+function registerRun({ alias, provider: providerId, workerProvider: workerProviderId, workerAlias, targetId, modules, budgetUsd, pack, packs, mode = "fleet", freeRoam, options = [], requestId, ownerHash, deadlineAt } = {}) {
   if (requestId != null && (typeof requestId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(requestId))) {
     throw new Error("The run request ID is invalid. Reload the console before starting a run.")
   }
-  const requestHash = requestId == null ? null : createHash("sha256").update(JSON.stringify([alias ?? null, targetId ?? null, modules ?? null, budgetUsd ?? null, pack ?? null, packs ?? null, mode, freeRoam ?? null, options])).digest("hex")
+  const splitExtra = providerId || workerProviderId || workerAlias ? [providerId ?? null, workerProviderId ?? null, workerAlias ?? null] : []
+  const requestHash = requestId == null ? null : createHash("sha256").update(JSON.stringify([alias ?? null, targetId ?? null, modules ?? null, budgetUsd ?? null, pack ?? null, packs ?? null, mode, freeRoam ?? null, options, ...splitExtra])).digest("hex")
   if (requestId) {
     const accepted = runForRequest(requestId)
     if (accepted) {
@@ -653,7 +681,7 @@ function registerRun({ alias, targetId, modules, budgetUsd, pack, packs, mode = 
   }
   if (process.env.TOUCHSTONE_DEMO === "1") {
     demoCatalog()
-    if (!/^[a-f0-9]{64}$/.test(ownerHash ?? "") || !Number.isFinite(deadlineAt) || deadlineAt <= Date.now() || deadlineAt > Date.now() + DEMO.maxMinutes * 60000 || alias !== DEMO_MODEL || !DEMO_TARGETS.includes(targetId) || budgetUsd !== DEMO.budgetUsd || mode !== "fleet" || freeRoam !== false || options.length || pack !== "contracts" || packs !== undefined || !Array.isArray(modules) || modules.length) throw new Error("Invalid demo run configuration.")
+    if (!/^[a-f0-9]{64}$/.test(ownerHash ?? "") || !Number.isFinite(deadlineAt) || deadlineAt <= Date.now() || deadlineAt > Date.now() + DEMO.maxMinutes * 60000 || alias !== DEMO_MODEL || providerId !== undefined || workerProviderId !== undefined || workerAlias !== undefined || !DEMO_TARGETS.includes(targetId) || budgetUsd !== DEMO.budgetUsd || mode !== "fleet" || freeRoam !== false || options.length || pack !== "contracts" || packs !== undefined || !Array.isArray(modules) || modules.length) throw new Error("Invalid demo run configuration.")
     if (demoBusy()) throw new Error("The demo is busy.")
   } else if (ownerHash !== undefined || deadlineAt !== undefined) throw new Error("Demo ownership requires demo mode.")
   const roam = roamSelection(freeRoam, options, mode)
@@ -662,12 +690,33 @@ function registerRun({ alias, targetId, modules, budgetUsd, pack, packs, mode = 
   // cannot be read, nothing is prepared and nothing is spent.
   const capRefusal = spendCapRefusal(cfg)
   if (capRefusal) throw new Error(capRefusal)
-  const provider = activeProvider(cfg)
+  const all = allProviders(cfg)
+  const provider = providerId ? all[providerId] : activeProvider(cfg)
+  if (!provider) throw new Error(`unknown provider: ${providerId}`)
   alias ??= defaultAlias(provider, cfg)
   if (alias == null) throw new Error(providerSetupError(provider, alias))
   if (!provider.models[alias]) throw new Error(`unknown model alias for ${provider.label}: ${alias}`)
   const setupError = providerSetupError(provider, alias)
   if (setupError) throw new Error(setupError)
+  let workerProvider = null
+  let resolvedWorkerAlias = null
+  let workerModel = null
+  if (workerProviderId || workerAlias) {
+    if (mode !== "fleet") throw new Error("A separate worker model requires fleet mode.")
+    const wProvId = workerProviderId || provider.id
+    const wProv = all[wProvId]
+    if (!wProv) throw new Error(`unknown worker provider: ${wProvId}`)
+    const wAlias = workerAlias || defaultAlias(wProv, cfg)
+    if (wAlias == null) throw new Error(providerSetupError(wProv, wAlias))
+    if (!wProv.models?.[wAlias]) throw new Error(`unknown worker model alias for ${wProv.label}: ${wAlias}`)
+    const wErr = providerSetupError(wProv, wAlias)
+    if (wErr) throw new Error(wErr)
+    if (wProv.id !== provider.id || wAlias !== alias) {
+      workerProvider = wProv.id
+      resolvedWorkerAlias = wAlias
+      workerModel = wProv.models[wAlias].id
+    }
+  }
   if (roam.freeRoam) requireRoamReady(execConfig())
   // The modules the run covers. `packs` is the operator's ticked list from the
   // New run dialog; two or more distinct ids make ONE run over all of them. A
@@ -752,6 +801,7 @@ function registerRun({ alias, targetId, modules, budgetUsd, pack, packs, mode = 
     ...roam,
     budget,
     model: provider.models[alias].id,
+    ...(workerModel ? { workerProvider, workerAlias: resolvedWorkerAlias, workerModel } : {}),
     status: "starting",
     startedAt: Date.now(),
     events: [],
@@ -797,7 +847,7 @@ function registerRun({ alias, targetId, modules, budgetUsd, pack, packs, mode = 
   // honest reason for any that are off. Also replayed to late subscribers.
   broadcast(run, modulesEvent(plan))
   // The provider and model, so a follow-up after a restart uses the same pair.
-  broadcast(run, { t: Date.now(), ev: "provider", provider: provider.id, model: run.model })
+  broadcast(run, { t: Date.now(), ev: "provider", provider: provider.id, model: run.model, ...(run.workerModel ? { workerProvider: run.workerProvider, workerAlias: run.workerAlias, workerModel: run.workerModel } : {}) })
   if (requestId) broadcast(run, { t: Date.now(), ev: "run-request", requestId, requestHash })
 
   seedBudget(run)
@@ -1226,7 +1276,8 @@ function spawnAgent(run, leads) {
   // is empty for an offline run, so a lab child's env is unchanged.
   roamControl.assertIdle(run)
   const epoch = run.roamEpoch = randomUUID()
-  const env = { ...process.env, TOUCHSTONE_PARENT_PIPE: "1", PROVIDER: runProvider(run), ALIAS: run.alias, EVENTS_FILE: run.eventsFile, RUN_CHARGE_FILE: path.join(RESULTS_DIR, `run-${run.id}.charges.jsonl`), ATTEMPT_BASE: attemptBase(run), ...budgetEnv(run), ...fleetEnv(run), ...scopeEnv(run.target, run.packs), ...(consoleOrigin ? { TOUCHSTONE_CONSOLE_ORIGIN: consoleOrigin } : {}), ...(run.reach?.env ?? {}), ...leads }
+  const workerModelEnv = run.workerModel ? { WORKER_PROVIDER: run.workerProvider, WORKER_ALIAS: run.workerAlias } : {}
+  const env = { ...process.env, TOUCHSTONE_PARENT_PIPE: "1", PROVIDER: runProvider(run), ALIAS: run.alias, ...workerModelEnv, EVENTS_FILE: run.eventsFile, RUN_CHARGE_FILE: path.join(RESULTS_DIR, `run-${run.id}.charges.jsonl`), ATTEMPT_BASE: attemptBase(run), ...budgetEnv(run), ...fleetEnv(run), ...scopeEnv(run.target, run.packs), ...(consoleOrigin ? { TOUCHSTONE_CONSOLE_ORIGIN: consoleOrigin } : {}), ...(run.reach?.env ?? {}), ...leads }
   // stdin is a pipe (not "ignore") so the operator can steer the live run: we
   // write one JSON line per message to the worker, which injects it into the
   // agent's current turn. Swallow EPIPE if we race a worker that just exited.
@@ -2241,6 +2292,7 @@ export function followUp(run, text, clientId) {
         TOUCHSTONE_PARENT_PIPE: "1",
         PROVIDER: runProvider(run),
         ALIAS: run.alias,
+        ...(run.workerModel ? { WORKER_PROVIDER: run.workerProvider, WORKER_ALIAS: run.workerAlias } : {}),
         EVENTS_FILE: run.eventsFile,
         RUN_CHARGE_FILE: path.join(RESULTS_DIR, `run-${run.id}.charges.jsonl`),
         ...money,
@@ -2885,6 +2937,9 @@ function savedRun(id, events, mtime, preloadedSaved) {
   let packs = null
   let provider = null
   let model = null
+  let workerProvider = null
+  let workerAlias = null
+  let workerModel = null
   let archived = false
   let name = null
   // How the stream's last error ended, so the run list keeps its kind.
@@ -2896,7 +2951,7 @@ function savedRun(id, events, mtime, preloadedSaved) {
     if (e.ev === "scope") scope = e.scope ?? null
     if (e.ev === "modules") modules = e.modules ?? null
     if (e.ev === "packs" && Array.isArray(e.packs) && e.packs.length > 1) packs = e.packs
-    if (e.ev === "provider") ({ provider = null, model = null } = e)
+    if (e.ev === "provider") ({ provider = null, model = null, workerProvider = null, workerAlias = null, workerModel = null } = e)
     if ((e.ev === "finding-submitted" || e.ev === "approval-pending") && !submitted.some((f) => f.poc === e.poc)) {
       submitted.push({ n: e.n ?? submitted.length + 1, title: e.title, severity: e.severity, poc: e.poc, ...(e.pack ? { pack: e.pack } : {}) })
     }
@@ -2975,6 +3030,7 @@ function savedRun(id, events, mtime, preloadedSaved) {
     packs,
     provider,
     model: model ?? Object.values(allProviders()).find((p) => p.models?.[alias])?.models[alias].id ?? alias,
+    ...(workerModel ? { workerProvider, workerAlias, workerModel } : {}),
     status,
     archived,
     name,
@@ -3041,13 +3097,16 @@ async function resumeRun(run) {
     run.modules = state.modules ?? run.modules
     run.provider = state.provider ?? run.provider
     run.model = state.model ?? run.model
+    run.workerProvider = state.workerProvider ?? run.workerProvider ?? null
+    run.workerAlias = state.workerAlias ?? run.workerAlias ?? null
+    run.workerModel = state.workerModel ?? run.workerModel ?? null
     const initial = [
       { ev: "scope", scope: targetSummary(run.target) },
       { ev: "budget", usd: state.budget },
       { ev: "mode", mode: state.mode },
       ...(run.packs?.length ? [{ ev: "packs", packs: run.packs }] : []),
       modulesEvent(run.modules ?? []),
-      { ev: "provider", provider: run.provider, model: run.model },
+      { ev: "provider", provider: run.provider, model: run.model, ...(run.workerModel ? { workerProvider: run.workerProvider, workerAlias: run.workerAlias, workerModel: run.workerModel } : {}) },
       { ev: "status", status: "starting" },
     ]
     for (const event of initial) if (!run.events.some((e) => e.ev === event.ev)) broadcast(run, { t: Date.now(), ...event })

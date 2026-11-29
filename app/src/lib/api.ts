@@ -4,6 +4,7 @@ import type {
   Finding,
   FindingSummary,
   ModelChoice,
+  ModelSelection,
   ProviderInfo,
   RunEvent,
   RunSummary,
@@ -177,6 +178,7 @@ export const bundleUrl = (id: string) => `/api/findings/${encodeURIComponent(id)
 
 export async function fetchModels(): Promise<{
   models: ModelChoice[]
+  allModels?: ModelChoice[]
   targets: TargetChoice[]
   packs: PackChoice[]
   spend: SpendState
@@ -186,6 +188,7 @@ export async function fetchModels(): Promise<{
 }> {
   return getJson<{
     models: ModelChoice[]
+    allModels?: ModelChoice[]
     targets: TargetChoice[]
     packs: PackChoice[]
     spend: SpendState
@@ -213,6 +216,9 @@ export async function fetchRuns(): Promise<RunSummary[]> {
 // shape; several go as `packs`, and the server builds one joined run.
 export interface RunStartBody {
   alias: string
+  provider?: string
+  workerProvider?: string
+  workerAlias?: string
   targetId?: string
   budgetUsd?: number
   mode?: RunMode
@@ -224,9 +230,13 @@ export interface RunStartBody {
 
 // The one body of a run start, split out so its shape is testable without a DOM.
 // A repeated module is sent once; a list of one is the old `pack`.
-export function runStartBody(alias: string, targetId: string | undefined, budgetUsd: number | undefined, modules: string[], mode?: RunMode, roam?: RoamSelection): RunStartBody {
+export function runStartBody(alias: string, targetId: string | undefined, budgetUsd: number | undefined, modules: string[], mode?: RunMode, roam?: RoamSelection, split?: ModelSelection): RunStartBody {
   const packs = [...new Set(modules)]
-  return { alias, targetId, budgetUsd, mode, ...roam, ...(packs.length > 1 ? { packs } : { pack: packs[0] }) }
+  const extra: Partial<RunStartBody> = {}
+  if (split?.provider) extra.provider = split.provider
+  if (split?.workerProvider) extra.workerProvider = split.workerProvider
+  if (split?.workerAlias) extra.workerAlias = split.workerAlias
+  return { alias, ...extra, targetId, budgetUsd, mode, ...roam, ...(packs.length > 1 ? { packs } : { pack: packs[0] }) }
 }
 
 // Keep an unconfirmed submission identity for an explicit retry of the same inputs.
@@ -239,8 +249,9 @@ export async function startRun(
   modules: string[] = [],
   mode?: RunMode,
   roam?: RoamSelection,
+  split?: ModelSelection,
 ): Promise<RunView> {
-  const body = isDemoMode() ? demoStartBody(targetId) : runStartBody(alias, targetId, budgetUsd, modules, mode, roam)
+  const body = isDemoMode() ? demoStartBody(targetId) : runStartBody(alias, targetId, budgetUsd, modules, mode, roam, split)
   const key = JSON.stringify(body)
   if (pendingRunStart?.body !== key) pendingRunStart = { body: key, requestId: crypto.randomUUID() }
   const { requestId } = pendingRunStart

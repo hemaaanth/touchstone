@@ -417,3 +417,60 @@ test("bulletin_read and child completion reports expose findings recorded by chi
     await harness.close(ctx);
   }
 });
+
+test("createFleet routes children to childModel across same-provider and cross-provider setups", { timeout: 20000 }, async (t) => {
+  for (const scenario of [
+    { label: "same-provider", coord: { provider: "lyber", modelId: "kimi-k31-pro-abliterated" }, worker: { provider: "lyber", modelId: "deepseek-v4.1-flash-1017-abliterated" } },
+    { label: "cross-provider", coord: { provider: "lyber", modelId: "kimi-k31-pro-abliterated" }, worker: { provider: "near", modelId: "deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated" } },
+  ]) {
+    const dir = mkdtempSync(join(tmpdir(), `fleet-split-${scenario.label}-`));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const { openNodeSqliteStorage } = await import("@earendil-works/pi-durable/storage/sqlite/node");
+    const db = join(dir, "session.sqlite");
+    const events = [];
+    t.mock.method(console, "log", (line) => { if (line.startsWith("EVENT ")) events.push(JSON.parse(line.slice(6))); });
+    const seenModels = [];
+    const priced = [];
+    const makeResponder = (provId) => (request) => {
+      const { last, system } = requestInfo(request);
+      seenModels.push({ who: system.includes("trusted child") ? "child" : "coordinator", provider: provId, model: request.model?.id ?? request.modelId });
+      if (system.includes("trusted child")) return answer("Child finished.");
+      if (last.role === "user" && !text(last).startsWith("[Fleet report")) return result([call("spawn_agent", { name: "WorkerA", task: "Check routes", area: "routes" })]);
+      return answer("All done.");
+    };
+    const models = createModels();
+    const lyberFaux = fauxProvider({ provider: "lyber", models: [
+      { id: "kimi-k31-pro-abliterated", name: "kimi-k31-pro-abliterated" },
+      { id: "deepseek-v4.1-flash-1017-abliterated", name: "deepseek-v4.1-flash-1017-abliterated" },
+    ], tokensPerSecond: 100000 });
+    lyberFaux.setResponses(Array.from({ length: 20 }, () => makeResponder("lyber")));
+    models.setProvider(lyberFaux.provider);
+    if (scenario.worker.provider !== "lyber") {
+      const nearFaux = fauxProvider({ provider: "near", models: [
+        { id: "deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated", name: "deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated" },
+      ], tokensPerSecond: 100000 });
+      nearFaux.setResponses(Array.from({ length: 20 }, () => makeResponder("near")));
+      models.setProvider(nearFaux.provider);
+    }
+    const costOf = (modelId, i, o, prov) => { priced.push({ modelId, prov }); return (i + o) / 1e6; };
+    const fleet = createFleet({ system: "Audit only.", costOf, childModel: scenario.worker });
+    const registry = createRegistry();
+    registry.install(fleet.extension);
+    const harness = await Harness.open(await openNodeSqliteStorage(db), { models, registry, settings: { retry: { maxRetries: 0 } } }, ctx);
+    try {
+      const root = await harness.root(ctx, { agent: { model: scenario.coord, instructions: COORDINATOR_INSTRUCTIONS } });
+      await fleet.attach(harness, ctx);
+      await (await root.submit({ type: "input", content: "Start audit" }, ctx)).wait(ctx);
+      await fleet.drain(ctx, { enforce: false });
+      const spawned = events.find((e) => e.ev === "subagent-spawned");
+      assert.equal(spawned?.provider, scenario.worker.provider, scenario.label);
+      assert.equal(spawned?.model, scenario.worker.modelId, scenario.label);
+      assert.ok(seenModels.some((m) => m.who === "coordinator" && m.provider === scenario.coord.provider), `${scenario.label}: coordinator used ${scenario.coord.provider}`);
+      assert.ok(seenModels.some((m) => m.who === "child" && m.provider === scenario.worker.provider), `${scenario.label}: child used ${scenario.worker.provider}`);
+      assert.ok(priced.some((p) => p.prov === scenario.worker.provider && p.modelId === scenario.worker.modelId), `${scenario.label}: spend priced with worker provider`);
+    } finally {
+      await fleet.close();
+      await harness.close(ctx);
+    }
+  }
+});

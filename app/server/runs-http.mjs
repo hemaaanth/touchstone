@@ -4,7 +4,7 @@
 // SSE stream. So this handler takes the raw (req, res) instead of just a URL.
 // It returns true when it handled the request, false to fall through to the
 // findings router.
-import { setConsoleOrigin, setSessionMode, acceptRun, steerRun, stopRun, archiveRun, renameRun, deleteRun, getRun, getRunByRequest, listRuns, subscribe, availableModels, availableTargets, availablePacks, spendState, providerInfo, listScopes, addScope, deleteScope, answerRunAsk, openRunDesktop, closeRunDesktop, runSessionArtifacts } from "./runs.mjs"
+import { setConsoleOrigin, setSessionMode, acceptRun, steerRun, stopRun, archiveRun, renameRun, deleteRun, getRun, getRunByRequest, listRuns, subscribe, availableModels, availableProviderModels, availableTargets, availablePacks, spendState, providerInfo, listScopes, addScope, deleteScope, answerRunAsk, openRunDesktop, closeRunDesktop, runSessionArtifacts } from "./runs.mjs"
 import { dismissFinding, getFinding, nowCandidate } from "./findings.mjs"
 import { buildReport, renderReportAgent, renderReportHtml, renderReportMarkdown } from "./report.mjs"
 import { bundleRefusal, loadRecordedReplay, planReplayBundle, UNJUDGED_NOTE } from "./replay-bundle.mjs"
@@ -89,7 +89,7 @@ export async function handleRuns(req, res) {
     const body = await readBody(req)
     try {
       setConsoleOrigin(req.headers.origin)
-      send(res, 201, acceptRun({ alias: body.alias, targetId: body.targetId, modules: body.modules, budgetUsd: body.budgetUsd, pack: body.pack, packs: body.packs, mode: body.mode, freeRoam: body.freeRoam, options: body.options, requestId: body.requestId }))
+      send(res, 201, acceptRun({ alias: body.alias, provider: body.provider, workerProvider: body.workerProvider, workerAlias: body.workerAlias, targetId: body.targetId, modules: body.modules, budgetUsd: body.budgetUsd, pack: body.pack, packs: body.packs, mode: body.mode, freeRoam: body.freeRoam, options: body.options, requestId: body.requestId }))
     } catch (err) {
       send(res, 400, { error: String(err?.message ?? err) })
     }
@@ -469,7 +469,7 @@ export async function handleGrants(req, res) {
 export function handleModels(req, res) {
   const url = new URL(req.url, "http://localhost")
   if (url.pathname !== "/api/models" || req.method !== "GET") return false
-  send(res, 200, { models: availableModels(), targets: availableTargets(), packs: availablePacks(), spend: spendState(), provider: providerInfo(), roam: { ...roamSetupView(execConfig()), backend: execConfig().backend } })
+  send(res, 200, { models: availableModels(), allModels: availableProviderModels(), targets: availableTargets(), packs: availablePacks(), spend: spendState(), provider: providerInfo(), roam: { ...roamSetupView(execConfig()), backend: execConfig().backend } })
   return true
 }
 

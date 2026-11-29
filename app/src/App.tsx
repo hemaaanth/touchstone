@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react"
 import type {
   ModelChoice,
+  ModelSelection,
   RunSummary,
   TargetChoice,
   PackChoice,
@@ -28,6 +29,7 @@ import { DEMO_ADMIN_MESSAGE, DEMO_SOURCE, demoConfig, isDemoTarget } from "@/lib
 export function App() {
   const [demo] = useState(demoConfig)
   const [models, setModels] = useState<ModelChoice[]>([])
+  const [allModels, setAllModels] = useState<ModelChoice[]>([])
   const [targets, setTargets] = useState<TargetChoice[]>([])
   const [packs, setPacks] = useState<PackChoice[]>([])
   // Whether /api/models has answered, so a page can tell "none" from "unknown".
@@ -54,9 +56,10 @@ export function App() {
   const refreshModels = useCallback(() => {
     if (!demo) fetchStoreErrors().then(setStoreErrors, () => setStoreErrors([]))
     fetchModels()
-      .then(({ models, targets, packs, provider, roam }) => {
+      .then(({ models, allModels, targets, packs, provider, roam }) => {
         setRoamReady(roam?.ready === true && roam.backend === "daytona")
         setModels(models)
+        setAllModels(allModels ?? models)
         setSetupError(provider?.setupError ? demo ? DEMO_ADMIN_MESSAGE : provider.setupError : null)
         // The operator's own scopes first, newest on top; then the labs that ship with the app.
         const own = (t: TargetChoice) => isOwnScope(t.id) || t.kind === "live"
@@ -90,11 +93,11 @@ export function App() {
   // ONE run for the whole ticked list: the server builds one workspace with a
   // part per module, one budget and one grant. A single tick is today's run.
   const onStart = useCallback(
-    async (alias: string, targetId: string | undefined, budgetUsd: number, modules: string[], mode: RunMode, roam: RoamSelection) => {
+    async (alias: string, targetId: string | undefined, budgetUsd: number, modules: string[], mode: RunMode, roam: RoamSelection, split?: ModelSelection) => {
       setBusy(true)
       setStartError(null)
       try {
-        const run = await startRun(alias, targetId, budgetUsd, modules, mode, roam)
+        const run = await startRun(alias, targetId, budgetUsd, modules, mode, roam, split)
         setRuns((prev) => [
           {
             id: run.id,
@@ -297,6 +300,7 @@ export function App() {
         open={dialogOpen}
         onOpenChange={setDialogOpen}
         models={models}
+        allModels={allModels}
         targets={targets}
         packs={packs}
         busy={busy}

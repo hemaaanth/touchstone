@@ -5,7 +5,7 @@
 // process, so this snapshot is that run's provider and budget.
 import { appendFileSync, existsSync, linkSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { FALLBACK_PRICE, activeProvider, readConfig, runBudgetUsd, providerKey } from "./providers.mjs";
+import { FALLBACK_PRICE, activeProvider, allProviders, readConfig, runBudgetUsd, providerKey } from "./providers.mjs";
 import { createRunBudget } from "./run-budget.mjs";
 import { scrubError, scrubUrl } from "./redact-url.mjs";
 
@@ -200,25 +200,28 @@ export function capGuard(estimateUsd = 0) {
   const usd = spent();
   if (usd >= cap || usd + estimateUsd > cap) throw new Error(spendCapMessage(usd, cap));
 }
-export function costOf(modelId, inTok, outTok) {
-  const m = Object.values(MODELS).find((x) => x.id === modelId);
+export function costOf(modelId, inTok, outTok, providerId = PROVIDER.id) {
+  const pid = providerId || PROVIDER.id;
+  const table = pid === PROVIDER.id ? MODELS : allProviders()[pid]?.models ?? MODELS;
+  const m = Object.values(table).find((x) => x.id === modelId);
   if (!m) {
-    // Unknown model for the active provider: fall back to a conservative price
+    // Unknown model for the provider: fall back to a conservative price
     // so the cap still trips rather than letting spend run free.
-    console.warn(`[inference] no price for ${modelId} on provider "${PROVIDER.id}"; using fallback $${FALLBACK_PRICE.input}/$${FALLBACK_PRICE.output} per 1M`);
+    console.warn(`[inference] no price for ${modelId} on provider "${pid}"; using fallback $${FALLBACK_PRICE.input}/$${FALLBACK_PRICE.output} per 1M`);
     return (FALLBACK_PRICE.input * inTok + FALLBACK_PRICE.output * outTok) / 1e6;
   }
   return (m.input * inTok + m.output * outTok) / 1e6;
 }
-export function charge(modelId, usage) {
+export function charge(modelId, usage, providerId = PROVIDER.id) {
+  const pid = providerId || PROVIDER.id;
   const inTok = usage?.prompt_tokens ?? usage?.input ?? 0;
   const outTok = usage?.completion_tokens ?? usage?.output ?? 0;
-  const usd = costOf(modelId, inTok, outTok);
+  const usd = costOf(modelId, inTok, outTok, pid);
   budget.charge(usd);
   // Record the charged response before its stdout event or durable session can
   // be interrupted. This cumulative value is the recovery budget floor.
   if (process.env.RUN_CHARGE_FILE) appendFileSync(process.env.RUN_CHARGE_FILE, JSON.stringify(runSpend()) + "\n");
-  record(modelId, usd, inTok, outTok);
+  record(modelId, usd, inTok, outTok, pid);
   return usd;
 }
 // Spend priced elsewhere, such as Strix's own model calls. The ledger only:
@@ -228,13 +231,14 @@ export function ledgerCharge(modelId, usd) {
   record(modelId, usd, 0, 0);
   return usd;
 }
-function record(modelId, usd, inTok, outTok) {
+function record(modelId, usd, inTok, outTok, providerId = PROVIDER.id) {
+  const pid = providerId || PROVIDER.id;
   const file = ledgerPath();
   withLedgerLock(file, () => {
     const l = readLedger();
     l.totalUsd += usd;
     l.calls = (l.calls ?? 0) + 1;
-    const key = `${PROVIDER.id}/${modelId}`;
+    const key = `${pid}/${modelId}`;
     const b = ((l.byModel ??= {})[key] ??= { usd: 0, input: 0, output: 0, calls: 0 });
     b.usd += usd; b.input += inTok; b.output += outTok; b.calls += 1;
     const tmp = `${file}.${process.pid}.tmp`;

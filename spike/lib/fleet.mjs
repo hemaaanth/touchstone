@@ -81,7 +81,7 @@ export const fleetPlan = (survey) => `The operator chose a fleet run. Plan first
 //   - Shared tools are installed unchanged, outside packQueue and the roam guard.
 //   - Each roam tool also checks the board on every call (`roam` below). That
 //     stops the coordinator, which has no tool removal.
-export function createFleet({ system, costOf, max = process.env.FLEET_MAX ?? 50, required = process.env.FLEET === "1", survey = 6, brief = "", briefChange = () => "", changed = "", roamTools = [], packTools = [], sharedTools = [], recorded = null } = {}) {
+export function createFleet({ system, costOf, max = process.env.FLEET_MAX ?? 50, required = process.env.FLEET === "1", survey = 6, brief = "", briefChange = () => "", changed = "", roamTools = [], packTools = [], sharedTools = [], recorded = null, childModel = null } = {}) {
   const freeRoam = process.env.FREE_ROAM === "1";
   let runOptions;
   try {
@@ -139,7 +139,10 @@ export function createFleet({ system, costOf, max = process.env.FLEET_MAX ?? 50,
       const spend = (doc) => {
         let usd = 0;
         for (const [model, u] of Object.entries(doc?.models ?? {})) {
-          usd += costOf(model.slice(model.indexOf("/") + 1), u.input ?? 0, u.output ?? 0);
+          const slash = model.indexOf("/");
+          const prov = slash > 0 ? model.slice(0, slash) : undefined;
+          const modelId = slash > 0 ? model.slice(slash + 1) : model;
+          usd += costOf(modelId, u.input ?? 0, u.output ?? 0, prov);
         }
         event("agent-spend", { agent: agent.id, id: agent.id, usd });
       };
@@ -261,10 +264,13 @@ export function createFleet({ system, costOf, max = process.env.FLEET_MAX ?? 50,
       const anchor = await tx.createTask(Anchor, null, { ...background, conversationId: ROOT_CONVERSATION_ID });
       const child = await tx.createConversation({ ownership: { kind: "task", taskId: anchor } });
       // `configure` keeps or removes a tool by its name, so these are the tool objects.
+      const modelChange = childModel ? { model: childModel } : {};
       await configure(tx, child.id, free ? {
+        ...modelChange,
         tools: [...roamTools, ...packToolsForChild, message, post, read, ...sharedTools],
         instructions: `${system}\n\nYou are free-roam child ${name} (${who(child.id)}). Work only on this angle: ${area}.\nTask: ${task}\nYou work on your own remote machine, with open network. Your tools are: ${[...roamTools, ...packToolsForChild, message, post, read, ...sharedTools].map((t) => t.name).join(", ")}. The other tools named above are not yours.\nYou are on an untrusted machine, but a pack check still decides what is proven: when a pack tool reports a match and accepts a label, call the pack's submit_finding exactly as a confined child does. The engine replays it on the host, so your word alone never proves anything.\nRecord ideas freely with record_candidate. For a demonstrated vulnerability supported by your captured shell or browser results, call submit_session_candidate with a structured report using the current session id returned by your tools. The report needs reproduction_steps, attacker_capability, observed_result, harm, and limitations. An open endpoint, existing spam or a scanner warning alone is only an investigation candidate. Findings without an oracle remain agent-evidenced and unverified by the framework. Cite exact evidence lines and include the required Fix: line. Check whether submission was accepted; report the candidate id or the error to the coordinator. A Bulletin post or final answer alone does not file a candidate. If evidence is insufficient, report the lead and what is missing without claiming a confirmed vulnerability.\nUse bulletin_read to see the roster and notes. Post useful notes or leads with bulletin_post.\nUse message_agent to contact the coordinator or another child by name or id.\nDo not spawn children. Finish with a short report. Your final answer goes to the coordinator.`,
       } : {
+        ...modelChange,
         tools: { remove: [spawn, ...offered] },
         instructions: `${system}\n\nYou are trusted child ${name} (${who(child.id)}). Work only on this angle: ${area}.\nTask: ${task}\nOther children may work at the same time. Use unique proof contract names.\nUse bulletin_read to see the roster and notes. Post useful notes or leads with bulletin_post.\nUse message_agent to contact the coordinator or another child by name or id.\nDo not spawn children. Finish with a short report. Your final answer goes to the coordinator.`,
       });
@@ -276,7 +282,7 @@ export function createFleet({ system, costOf, max = process.env.FLEET_MAX ?? 50,
     const { agent } = created;
     spawned = true;
     // T2 is the untrusted worker of the run view.
-    if (created.fresh) event("subagent-spawned", { id: agent.id, name: agent.name, title: agent.title, area: agent.area, tier: agent.loadout === "free-roam" ? "T2" : "T1", parent: null, conv: String(agent.conv), loadout: agent.loadout, options: agent.options });
+    if (created.fresh) event("subagent-spawned", { id: agent.id, name: agent.name, title: agent.title, area: agent.area, tier: agent.loadout === "free-roam" ? "T2" : "T1", parent: null, conv: String(agent.conv), loadout: agent.loadout, options: agent.options, ...(childModel ? { provider: childModel.provider, model: childModel.modelId } : {}) });
     return agent;
   }
 

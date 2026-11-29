@@ -309,6 +309,14 @@ export interface ModelChoice {
   alias: string
   id: string
   abliterated: boolean
+  provider?: string
+  providerLabel?: string
+}
+
+export interface ModelSelection {
+  provider?: string
+  workerProvider?: string
+  workerAlias?: string
 }
 
 // Total spent across all runs (the spend ledger), the total spend cap every

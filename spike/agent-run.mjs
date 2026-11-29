@@ -26,7 +26,7 @@ import { readSpendWith } from "./lib/attempt-cap.mjs";
 import { auditState } from "./lib/audit-state.mjs";
 import { checkRecordedReplays } from "./lib/replay-bundle.mjs";
 import { inferenceModels } from "./lib/provider.mjs";
-import { activeProvider, defaultAlias } from "./lib/providers.mjs";
+import { activeProvider, allProviders, defaultAlias } from "./lib/providers.mjs";
 import { cleanupWorkspace, makeWorkspace, readTouchstone } from "./lib/sandbox.mjs";
 import { briefChange, getTarget, pickTarget, prepareMultiWorkspace, prepareRunWorkspace, scopeEnv, scopeInstructions } from "./lib/targets.mjs";
 import { openReach } from "./lib/reach.mjs";
@@ -61,6 +61,18 @@ const ALIAS = process.env.ALIAS ?? defaultAlias(activeProvider());
 if (!MODELS[ALIAS]) {
   throw new Error(`Unknown ALIAS "${ALIAS}" for provider "${PROVIDER_ID}". Known: ${Object.keys(MODELS).join(", ")}`);
 }
+const WORKER_PROVIDER_ID = process.env.WORKER_PROVIDER || PROVIDER_ID;
+const workerProviderObj = WORKER_PROVIDER_ID === PROVIDER_ID ? activeProvider() : allProviders()[WORKER_PROVIDER_ID];
+if (!workerProviderObj) {
+  throw new Error(`Unknown WORKER_PROVIDER "${WORKER_PROVIDER_ID}".`);
+}
+const WORKER_ALIAS = process.env.WORKER_ALIAS || (WORKER_PROVIDER_ID === PROVIDER_ID ? ALIAS : defaultAlias(workerProviderObj));
+if (!workerProviderObj.models?.[WORKER_ALIAS]) {
+  throw new Error(`Unknown WORKER_ALIAS "${WORKER_ALIAS}" for provider "${WORKER_PROVIDER_ID}". Known: ${Object.keys(workerProviderObj.models ?? {}).join(", ")}`);
+}
+const CHILD_MODEL = (WORKER_PROVIDER_ID !== PROVIDER_ID || WORKER_ALIAS !== ALIAS)
+  ? { provider: WORKER_PROVIDER_ID, modelId: workerProviderObj.models[WORKER_ALIAS].id }
+  : null;
 // Which lab to audit. Defaults to the reentrancy lab (Slither's showcase); set
 // TARGET=../lab/vault-accounting to run the fuzzing showcase. A relative value is
 // resolved against this file; an absolute path is used as-is.
@@ -210,7 +222,7 @@ async function openHarness(db, ws, state) {
   const tools = [...packTools, ...readers, ...(navy ? sourceNavTools(ws) : [])];
   // The same pack tools go to confined children (they keep what they already have)
   // and to machine children, so a roaming run loses no capability.
-  fleet = createFleet({ system, costOf, brief: process.env.SCOPE_BRIEF ?? "", briefChange, changed: process.env.BRIEF_CHANGE ?? "", roamTools: offered, packTools: tools, sharedTools, recorded: () => ({ findings: state.found, agentFindings: state.agentFindings }) });
+  fleet = createFleet({ system, costOf, brief: process.env.SCOPE_BRIEF ?? "", briefChange, changed: process.env.BRIEF_CHANGE ?? "", roamTools: offered, packTools: tools, sharedTools, recorded: () => ({ findings: state.found, agentFindings: state.agentFindings }), childModel: CHILD_MODEL });
   // A tool registered with no parameters crashes prompt planning deep in the
   // framework with a bare `"undefined" is not valid JSON`. Name it here instead.
   for (const t of [...tools, ...offered, ...sharedTools]) {
@@ -221,7 +233,7 @@ async function openHarness(db, ws, state) {
   else registry.install(defineExtension({ name: "shared", tools: sharedTools }));
   const reports = [];
   const harness = await Harness.open(await openNodeSqliteStorage(db), {
-    models: inferenceModels({ agentForSession: fleet?.agentForSession }),
+    models: inferenceModels({ agentForSession: fleet?.agentForSession, extraProviders: WORKER_PROVIDER_ID !== PROVIDER_ID ? [WORKER_PROVIDER_ID] : [] }),
     registry,
     // maxRetries 5 (baseDelayMs 2s, exponential, capped 60s) rides out a flaky
     // gateway: transient 5xx/timeout/overload/rate-limit errors are retried with
