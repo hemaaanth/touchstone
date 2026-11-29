@@ -132,9 +132,10 @@ export class DesktopRuntime {
     try {
       if (this.clock.now() >= s.expires) throw Error('Expired');
       // The preview may be served under a path (the console proxies it there),
-      // so keep its path and check that it lives on a valid origin.
+      // so keep its path and check that it lives on a valid origin without
+      // embedded credentials, query string, or fragment.
       const previewUrl = typeof input.previewOrigin === 'string' ? new URL(input.previewOrigin) : null;
-      if (!previewUrl) throw Error('Invalid preview origin');
+      if (!previewUrl || previewUrl.username || previewUrl.password || previewUrl.search || previewUrl.hash) throw Error('Invalid preview origin');
       origin(previewUrl.origin);
       s.previewOrigin = previewUrl.origin;
       s.previewPath = previewUrl.pathname.replace(/\/+$/, '');

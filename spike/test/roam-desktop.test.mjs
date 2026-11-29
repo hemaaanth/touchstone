@@ -213,13 +213,23 @@ test('failed open cleans up configured port and redacts child failure; cold runt
 
 test('invalid origins, token and mode fail closed before spawning Voxl', async t => {
   const f = await fixture(t);
-  for (const patch of [{ previewOrigin: 'https://signed.example/path' }, { previewOrigin: 'https://user:pass@signed.example' }, { previewOrigin: 'http://signed.example' }, { appOrigins: ['https://console.example/'] }, { token: 'bad' }, { viewOnly: 'false' }]) {
+  for (const patch of [{ previewOrigin: 'https://signed.example/path?a=1' }, { previewOrigin: 'https://signed.example/path#frag' }, { previewOrigin: 'https://user:pass@signed.example' }, { previewOrigin: 'http://signed.example' }, { appOrigins: ['https://console.example/'] }, { token: 'bad' }, { viewOnly: 'false' }]) {
     const configured = await f.runtime.command({ action: 'configure' });
     await assert.rejects(f.runtime.command({ ...openInput, ...patch }), { message: 'Desktop open failed' });
     assert.deepEqual(await f.runtime.command({ action: 'status' }), { kind: 'closed' });
     await assert.rejects(http(configured.port), { code: 'ECONNREFUSED' });
   }
   assert.equal(f.launches.length, 0);
+});
+
+test('path-prefixed preview URLs are accepted and keep bare origin', async t => {
+  const f = await fixture(t);
+  await f.runtime.command({ action: 'configure' });
+  const status = await f.runtime.command({ ...openInput, previewOrigin: 'https://signed.example/preview/9999/' });
+  assert.equal(status.kind, 'open');
+  assert.equal(f.runtime.session.previewOrigin, 'https://signed.example');
+  assert.equal(f.runtime.session.previewPath, '/preview/9999');
+  await f.runtime.command({ action: 'close' });
 });
 
 test('late cleanup of an old session cannot close a newly configured port', async t => {
