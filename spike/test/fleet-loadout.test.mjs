@@ -218,8 +218,8 @@ test("a free-roam child keeps every pack tool, so it can submit a finding, and i
   assert.equal((await r.run("start")).status, "done");
   const beta = r.spawned("Beta");
   // The pack tools, the machine tools and the fleet tools, and nothing else.
-  assert.deepEqual(r.lists.Beta.toSorted(), ["bulletin_post", "bulletin_read", "message_agent", "read_source", "shell", "submit_finding_contracts", "submit_finding_web", "submit_session_candidate"]);
-  assert.deepEqual(r.lists.Beta.filter((n) => !(PACK.includes(n) || ROAM.includes(n) || ["bulletin_post", "bulletin_read", "message_agent"].includes(n))), []);
+  assert.deepEqual(r.lists.Beta.toSorted(), ["bulletin_post", "bulletin_read", "campaign_read", "campaign_record", "campaign_resolve", "message_agent", "read_source", "shell", "submit_finding_contracts", "submit_finding_web", "submit_session_candidate"]);
+  assert.deepEqual(r.lists.Beta.filter((n) => !(PACK.includes(n) || ROAM.includes(n) || ["bulletin_post", "bulletin_read", "campaign_read", "campaign_record", "campaign_resolve", "message_agent"].includes(n))), []);
   // Each pack call ran as this child: a machine child reaches the same checks.
   assert.deepEqual(r.ran, [`${beta.id}:submit_finding_web`, `${beta.id}:submit_finding_contracts`, `${beta.id}:read_source`, `${beta.id}:shell`, `${beta.id}:submit_session_candidate`]);
   for (const name of [...PACK, "shell"]) assert.deepEqual((await r.results(beta.conv, name)).map((m) => !!m.isError), [false], name);
@@ -267,7 +267,7 @@ test("a machine child keeps its pack tools but does not gain one a later worker 
   w = await runtime(t, route, { storage: await open(), pack: [...PACK, "submit_finding_review"] });
   await w.run("go on");
   assert.ok(w.lists.coordinator.includes("submit_finding_review"), "the new pack tool is installed in this worker");
-  assert.deepEqual(w.lists.Beta.toSorted(), ["bulletin_post", "bulletin_read", "message_agent", "read_source", "shell", "submit_finding_contracts", "submit_finding_web", "submit_session_candidate"]);
+  assert.deepEqual(w.lists.Beta.toSorted(), ["bulletin_post", "bulletin_read", "campaign_read", "campaign_record", "campaign_resolve", "message_agent", "read_source", "shell", "submit_finding_contracts", "submit_finding_web", "submit_session_candidate"]);
   const refused = await w.results(beta.conv, "submit_finding_review");
   assert.equal(refused.length, 1);
   assert.ok(refused[0].isError && /not available/.test(text(refused[0])));
@@ -340,7 +340,7 @@ test("the spawn event carries the loadout and tier T2, and a free-roam post is e
   assert.match(told.Alpha, /You are trusted child Alpha/);
   assert.match(told.Beta, /You are free-roam child Beta/);
   assert.ok(/You are free-roam child/.test(told.Beta));
-  assert.match(told.Beta, /Your tools are: shell, submit_session_candidate, read_source, submit_finding_web, submit_finding_contracts, message_agent, bulletin_post, bulletin_read\./);
+  assert.match(told.Beta, /Your tools are: shell, submit_session_candidate, read_source, submit_finding_web, submit_finding_contracts, message_agent, bulletin_post, bulletin_read, campaign_record, campaign_resolve, campaign_read\./);
 });
 
 // agent-run executes on import. Pin its composition, then exercise those same
@@ -510,7 +510,7 @@ test("a run with no machine child gets one automatic one, once, across drains an
   assert.equal(w.spawned("FreeRoam").tier, "T2");
   assert.deepEqual(w.spawned("FreeRoam").options, ["wallet", "email"]);
   assert.deepEqual(w.ran, [`${automatic.id}:shell`]);
-  assert.deepEqual(w.lists.FreeRoam.toSorted(), ["bulletin_post", "bulletin_read", "message_agent", "read_source", "shell", "submit_finding_contracts", "submit_finding_web", "submit_session_candidate"]);
+  assert.deepEqual(w.lists.FreeRoam.toSorted(), ["bulletin_post", "bulletin_read", "campaign_read", "campaign_record", "campaign_resolve", "message_agent", "read_source", "shell", "submit_finding_contracts", "submit_finding_web", "submit_session_candidate"]);
   await w.fleet.drain(ctx);
   assert.equal(defaults, 1);
   await w.close();
@@ -699,7 +699,7 @@ test("saved machine allow lists gain shared Ask but no pack tool a later worker 
     return s.last.role === "user" ? result([askCall()]) : answer("Done.");
   }, { storage: await open(), sharedTools: [askHumanTool], hooks: answerEvents, pack: [...PACK, "new_pack_tool"] });
   await w.run("go on");
-  assert.deepEqual(w.lists.Beta.toSorted(), ["ask_human", "bulletin_post", "bulletin_read", "message_agent", "read_source", "shell", "submit_finding_contracts", "submit_finding_web", "submit_session_candidate"]);
+  assert.deepEqual(w.lists.Beta.toSorted(), ["ask_human", "bulletin_post", "bulletin_read", "campaign_read", "campaign_record", "campaign_resolve", "message_agent", "read_source", "shell", "submit_finding_contracts", "submit_finding_web", "submit_session_candidate"]);
   assert.equal(w.events.find((e) => e.ev === "ask-human").agent, beta.id);
 });
 

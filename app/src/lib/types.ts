@@ -494,6 +494,10 @@ export interface AttestationReceipt {
 //   agent-message    { id, from, to, text }                       fleet: one agent → another
 //   bulletin-post    { id, author, text, kind?, severity?,        fleet: a Bulletin note
 //                      tags?, lane? }
+//   campaign-record  { agent, record }                            fleet: a goal, hypothesis,
+//                                                                 observation or attempt
+//   campaign-resolve { agent, id, kind, status, reason,           fleet: explicit close with
+//                      evidence, closedAt, seq }                  its terminal reason
 //   agent-spend      { id, usd }                                  fleet: child's spend SNAPSHOT
 //   lead             { id, severity, file, line, title, reason,   a recorded lead with its
 //                      proof?, agent? }                           evidence; never proven

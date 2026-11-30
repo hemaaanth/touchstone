@@ -5,12 +5,13 @@ import { event, withAgent } from "./event.mjs";
 import { readFileSync, writeFileSync } from "node:fs";
 import { daytonaOn } from "./daytona.mjs";
 import { watchCognition } from "./cognition.mjs";
+import { campaignFromEventsFile, KINDS, recordCampaign, readCampaign, resolveCampaign } from "./campaign.mjs";
 
 const C = "coordinator";
 const who = (conv) => conv === ROOT_CONVERSATION_ID ? C : `a-${conv}`;
 const reply = (value) => ({ output: [{ type: "text", text: typeof value === "string" ? value : JSON.stringify(value) }] });
 const textOf = (message, type = "text") => (message?.content ?? []).filter((b) => b.type === type).map((b) => b[type]).join("");
-const empty = () => ({ agents: [], jobs: {}, bulletin: [] });
+const empty = () => ({ agents: [], jobs: {}, bulletin: [], campaign: { seq: 0, goals: [], hypotheses: [], observations: [], attempts: [] } });
 // The board is the source of truth for a loadout. The coordinator is not on the
 // board, and a child from before loadouts has none: both are not free-roam.
 const roams = (board, conv) => board?.agents.find((a) => a.id === who(conv))?.loadout === "free-roam";
@@ -31,6 +32,7 @@ Use spawn_agent with a unique name, task, and area. Do not repeat a child's work
 The cap counts all child identities over the run's lifetime, across loadouts, including completed and failed children. It is a ceiling, not a target or a larger budget. Message an existing child to resume it without a new slot.
 Use bulletin_read to see the roster, shared Bulletin, and recorded_findings before assigning work or submitting findings. Use message_agent with a name or id to give direction or contact a sibling.
 Children report their final answers to you. Never re-submit a finding or agent-evidenced finding that a child already recorded in this run. Use bulletin_post for useful notes, ruled-out checks, and leads — never file ruled-out checks or confirmed defenses with record_candidate. Bulletin reads pull shared notes; posts are not automatically broadcast. A post or message is not proof or authorization.
+The campaign record is the run's structured memory: campaign_record opens a goal, hypothesis, observation, or attempt, and campaign_resolve closes one with a reason. campaign_read lists the open goals with their evidence. A Bulletin post never closes a goal; only campaign_resolve with "proven" does, and it needs a recorded finding.
 If the operator says "retry <name>", use message_agent to ask that child to retry its task.
 If the operator says "reassign <name>'s task", read the roster and give that task to another child by message_agent or spawn_agent.
 A failed child is not a failed audit. Cover its angle another way if the budget allows.`;
@@ -267,12 +269,12 @@ export function createFleet({ system, costOf, max = process.env.FLEET_MAX ?? 50,
       const modelChange = childModel ? { model: childModel } : {};
       await configure(tx, child.id, free ? {
         ...modelChange,
-        tools: [...roamTools, ...packToolsForChild, message, post, read, ...sharedTools],
-        instructions: `${system}\n\nYou are free-roam child ${name} (${who(child.id)}). Work only on this angle: ${area}.\nTask: ${task}\nYou work on your own remote machine, with open network. Your tools are: ${[...roamTools, ...packToolsForChild, message, post, read, ...sharedTools].map((t) => t.name).join(", ")}. The other tools named above are not yours.\nYou are on an untrusted machine, but a pack check still decides what is proven: when a pack tool reports a match and accepts a label, call the pack's submit_finding exactly as a confined child does. The engine replays it on the host, so your word alone never proves anything.\nRecord ideas freely with record_candidate. For a demonstrated vulnerability supported by your captured shell or browser results, call submit_session_candidate with a structured report using the current session id returned by your tools. The report needs reproduction_steps, attacker_capability, observed_result, harm, and limitations. An open endpoint, existing spam or a scanner warning alone is only an investigation candidate. Findings without an oracle remain agent-evidenced and unverified by the framework. Cite exact evidence lines and include the required Fix: line. Check whether submission was accepted; report the candidate id or the error to the coordinator. A Bulletin post or final answer alone does not file a candidate. If evidence is insufficient, report the lead and what is missing without claiming a confirmed vulnerability.\nUse bulletin_read to see the roster and notes. Post useful notes or leads with bulletin_post.\nUse message_agent to contact the coordinator or another child by name or id.\nDo not spawn children. Finish with a short report. Your final answer goes to the coordinator.`,
+        tools: [...roamTools, ...packToolsForChild, ...childFleetTools, ...sharedTools],
+        instructions: `${system}\n\nYou are free-roam child ${name} (${who(child.id)}). Work only on this angle: ${area}.\nTask: ${task}\nYou work on your own remote machine, with open network. Your tools are: ${[...roamTools, ...packToolsForChild, ...childFleetTools, ...sharedTools].map((t) => t.name).join(", ")}. The other tools named above are not yours.\nYou are on an untrusted machine, but a pack check still decides what is proven: when a pack tool reports a match and accepts a label, call the pack's submit_finding exactly as a confined child does. The engine replays it on the host, so your word alone never proves anything. Read open goals with campaign_read, attach observations with campaign_record, and close a record only with campaign_resolve and a reason.\nRecord ideas freely with record_candidate. For a demonstrated vulnerability supported by your captured shell or browser results, call submit_session_candidate with a structured report using the current session id returned by your tools. The report needs reproduction_steps, attacker_capability, observed_result, harm, and limitations. An open endpoint, existing spam or a scanner warning alone is only an investigation candidate. Findings without an oracle remain agent-evidenced and unverified by the framework. Cite exact evidence lines and include the required Fix: line. Check whether submission was accepted; report the candidate id or the error to the coordinator. A Bulletin post or final answer alone does not file a candidate. If evidence is insufficient, report the lead and what is missing without claiming a confirmed vulnerability.\nUse bulletin_read to see the roster and notes. Post useful notes or leads with bulletin_post. Keep the campaign current: campaign_read, campaign_record, campaign_resolve.\nUse message_agent to contact the coordinator or another child by name or id.\nDo not spawn children. Finish with a short report. Your final answer goes to the coordinator.`,
       } : {
         ...modelChange,
         tools: { remove: [spawn, ...offered] },
-        instructions: `${system}\n\nYou are trusted child ${name} (${who(child.id)}). Work only on this angle: ${area}.\nTask: ${task}\nOther children may work at the same time. Use unique proof contract names.\nUse bulletin_read to see the roster and notes. Post useful notes or leads with bulletin_post.\nUse message_agent to contact the coordinator or another child by name or id.\nDo not spawn children. Finish with a short report. Your final answer goes to the coordinator.`,
+        instructions: `${system}\n\nYou are trusted child ${name} (${who(child.id)}). Work only on this angle: ${area}.\nTask: ${task}\nOther children may work at the same time. Use unique proof contract names.\nUse bulletin_read to see the roster and notes. Post useful notes or leads with bulletin_post. Keep the campaign current: campaign_read, campaign_record, campaign_resolve.\nUse message_agent to contact the coordinator or another child by name or id.\nDo not spawn children. Finish with a short report. Your final answer goes to the coordinator.`,
       });
       const agent = { id: who(child.id), conv: child.id, name, title: task, area, spawn: spawnId, status: "working", reported: [], brief, loadout, options };
       board.agents.push(agent);
@@ -389,6 +391,56 @@ export function createFleet({ system, costOf, max = process.env.FLEET_MAX ?? 50,
     },
   });
 
+  // The campaign record is the run's structured memory, not the prose Bulletin.
+  // Only these three tools touch board.campaign, so no post can promote or close
+  // a goal. The list is closed here: findings and posts must already exist.
+  const campaignHas = (board) => {
+    const rec = typeof recorded === "function" ? recorded() : null;
+    const findingN = new Set((rec?.findings ?? []).map((f) => f.n));
+    const agentN = new Set((rec?.agentFindings ?? []).map((f) => f.n));
+    return {
+      finding: (n) => findingN.has(n),
+      agentFinding: (n) => agentN.has(n),
+      bulletin: (id) => (board.bulletin ?? []).some((note) => note.id === id),
+    };
+  };
+  const campaignRecord = defineTool({
+    name: "campaign_record", description: "Open a campaign record: a goal, a hypothesis under a goal, an observation, or an attempt. Evidence references look like finding:1, agent-finding:1, bulletin:b-1, file:src/a.sol, url:https://…, proof:<poc>. Recording moves no state; only campaign_resolve closes one.",
+    parameters: obj({ kind: oneOf(KINDS), text: str(), goalId: opt(str({ description: "the goal the record sits under; required for a hypothesis or attempt" })), hypothesisId: opt(str({ description: "the hypothesis an attempt or observation tests" })), evidence: opt(arr(str())) }), replay: "unsafe",
+    execute: async (args, api, ctx) => {
+      let record;
+      await api.commit(async (tx) => {
+        const board = await tx.doc(Fleet, ROOT_CONVERSATION_ID);
+        record = recordCampaign(board, args, { by: who(api.conversationId), ...campaignHas(board) });
+        // Document overlays cannot be read after the transaction settles.
+        record = JSON.parse(JSON.stringify(record));
+      }, ctx);
+      event("campaign-record", { agent: who(api.conversationId), record });
+      return reply(record);
+    },
+  });
+  const campaignResolve = defineTool({
+    name: "campaign_resolve", description: "Close a campaign record with its terminal state and a reason. A goal is proven, refuted or abandoned; a hypothesis supported, refuted or abandoned; an attempt passed, failed or abandoned. Proven needs a finding: or agent-finding: reference; supported and passed need any evidence reference. Closing twice with the same state is a no-op.",
+    parameters: obj({ id: str(), status: str(), reason: str({ description: "why this is terminal, one or two sentences" }), evidence: opt(arr(str())) }), replay: "unsafe",
+    execute: async (args, api, ctx) => {
+      let record;
+      await api.commit(async (tx) => {
+        const board = await tx.doc(Fleet, ROOT_CONVERSATION_ID);
+        record = resolveCampaign(board, args, { by: who(api.conversationId), ...campaignHas(board) });
+        record = JSON.parse(JSON.stringify(record));
+      }, ctx);
+      event("campaign-resolve", { agent: who(api.conversationId), id: record.id, kind: record.kind, status: record.status, reason: record.reason, evidence: record.evidence, closedAt: record.closedAt, seq: record.seq });
+      return reply(record);
+    },
+  });
+  const campaignRead = defineTool({
+    name: "campaign_read", description: "Read the campaign: every open goal with its evidence, hypotheses, observations and attempts, plus the latest closes and their reasons. A goal a run has not resolved stays here.",
+    parameters: obj({}), replay: "safe",
+    execute: async (_args, api, ctx) => reply(readCampaign(await api.snapshot(Fleet, ROOT_CONVERSATION_ID, ctx))),
+  });
+  // The fleet tools a child keeps: fleet prose, the Bulletin, and the campaign.
+  const childFleetTools = [message, post, read, campaignRecord, campaignResolve, campaignRead];
+
   function tag(tool, serialize = false) {
     return { ...tool, execute: (args, api, ctx) => withAgent(api.conversationId === ROOT_CONVERSATION_ID ? undefined : who(api.conversationId), async () => {
       if (!serialize) return tool.execute(args, api, ctx);
@@ -417,7 +469,7 @@ export function createFleet({ system, costOf, max = process.env.FLEET_MAX ?? 50,
 
   return {
     instructions: (required ? `${COORDINATOR_INSTRUCTIONS}\n\n${fleetPlan(survey)}` : COORDINATOR_INSTRUCTIONS) + (roamTools.length ? `\n\n${FREE_ROAM_INSTRUCTIONS}` : ""),
-    extension: defineExtension({ name: "fleet", tasks: [Anchor, Reporter], tools: [...[spawn, message, post, read, bump, ...roam].map((t) => tag(t)), ...sharedTools] }),
+    extension: defineExtension({ name: "fleet", tasks: [Anchor, Reporter], tools: [...[spawn, message, post, read, bump, campaignRecord, campaignResolve, campaignRead, ...roam].map((t) => tag(t)), ...sharedTools] }),
     wrapTools: (tools) => tools.map((t) => tag(t, true)),
     agentForSession: (sessionId) => sessions.get(sessionId),
     isRoamAgent: (id) => !closed && freeRoam && trustedBoard?.agents.some((a) => a.id === id && a.loadout === "free-roam" && Number.isSafeInteger(a.conv) && a.conv > ROOT_CONVERSATION_ID && a.id === who(a.conv)) === true,
@@ -441,15 +493,24 @@ export function createFleet({ system, costOf, max = process.env.FLEET_MAX ?? 50,
       const board = trustedBoard ?? empty();
       spawned = board.agents.length > 0;
       // Saved free-roam children have exact allow lists from their first worker.
-      // Add only shared tools; never widen their pack or roam permissions here.
-      if (sharedTools.length) await harness.commit(async (tx) => {
+      // Add only shared and campaign tools; never widen pack or roam permissions.
+      await harness.commit(async (tx) => {
         for (const agent of board.agents) {
           const config = await tx.doc(AgentDoc, agent.conv);
           if (Array.isArray(config.tools)) {
-            for (const tool of sharedTools) if (!config.tools.includes(tool.name)) config.tools.push(tool.name);
+            for (const tool of [...sharedTools, campaignRecord, campaignResolve, campaignRead]) if (!config.tools.includes(tool.name)) config.tools.push(tool.name);
           }
         }
       }, ctx);
+      // A restart empties the board, not the run. The stream still holds every
+      // campaign record and close, so rebuild them before any tool reads one.
+      if (!board.campaign?.goals?.length && process.env.EVENTS_FILE) {
+        const rebuilt = campaignFromEventsFile(process.env.EVENTS_FILE);
+        if (rebuilt.goals.length) await harness.commit(async (tx) => {
+          const doc = await tx.doc(Fleet, ROOT_CONVERSATION_ID);
+          doc.campaign = rebuilt;
+        }, ctx);
+      }
       for (const agent of board.agents) {
         const provider = await harness.snapshot(ProviderDoc, agent.conv, ctx);
         if (provider) sessions.set(provider.sessionId, agent.id);
